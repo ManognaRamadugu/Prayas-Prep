@@ -20,6 +20,10 @@ import {
   Calculator,
   Dna,
 } from "lucide-react";
+import {
+  HeroGoalExplorer,
+  RoleArchitectureExplorer,
+} from "@/components/LandingInteractivePreview";
 
 const exams = [
   {
@@ -210,66 +214,9 @@ export default function Home() {
             </div>
           </div>
 
-          {/* Hero visual */}
+          {/* Hero visual (Interactive Path Preview) */}
           <div className="relative mx-auto w-full max-w-md">
-            <div className="rounded-[2rem] border border-white/15 bg-white/10 p-5 shadow-2xl backdrop-blur-xl sm:p-7">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm text-blue-100">Your learning journey</p>
-                  <h2 className="mt-1 text-2xl font-bold">Starts Today!</h2>
-                </div>
-                <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-300/20 text-blue-200">
-                  <GraduationCap size={28} />
-                </div>
-              </div>
-
-              <div className="mt-8 rounded-2xl bg-white p-5 text-slate-900 shadow-lg">
-                <div className="flex items-center justify-between">
-                  <p className="text-sm font-bold">Choose your goal</p>
-                  <span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700">
-                    Get started
-                  </span>
-                </div>
-
-                <div className="mt-5 space-y-3">
-                  {exams.slice(0, 3).map((exam) => {
-                    const Icon = exam.icon;
-                    return (
-                      <div
-                        key={exam.name}
-                        className="flex items-center gap-3 rounded-xl border border-slate-100 p-3"
-                      >
-                        <div className={`rounded-lg p-2 ${exam.color}`}>
-                          <Icon size={21} />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <p className="text-sm font-bold">{exam.name}</p>
-                          <p className="text-xs text-slate-500">{exam.tag}</p>
-                        </div>
-                        <ChevronRight size={18} className="text-slate-400" />
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="mt-5 grid grid-cols-2 gap-3">
-                <div className="rounded-xl bg-white/10 p-4">
-                  <BookOpen className="mb-2 text-blue-200" size={22} />
-                  <p className="text-sm font-bold">Learn</p>
-                  <p className="mt-1 text-xs text-blue-100/70">
-                    Understand concepts
-                  </p>
-                </div>
-                <div className="rounded-xl bg-white/10 p-4">
-                  <Target className="mb-2 text-emerald-200" size={22} />
-                  <p className="text-sm font-bold">Practice</p>
-                  <p className="mt-1 text-xs text-blue-100/70">
-                    Improve every day
-                  </p>
-                </div>
-              </div>
-            </div>
+            <HeroGoalExplorer />
 
             <div className="absolute -right-3 top-24 hidden rounded-xl bg-white p-3 text-slate-800 shadow-xl sm:block">
               <div className="flex items-center gap-2">
@@ -378,6 +325,25 @@ export default function Home() {
               );
             })}
           </div>
+        </div>
+      </section>
+
+      {/* Interactive 3-Role Platform Explorer */}
+      <section className="px-5 py-20 sm:px-8">
+        <div className="mx-auto max-w-7xl space-y-10">
+          <div className="max-w-2xl">
+            <p className="text-sm font-bold tracking-widest text-blue-700 uppercase">
+              Role-Based Workspace
+            </p>
+            <h2 className="mt-3 text-3xl font-black tracking-tight text-[#082b50] sm:text-4xl">
+              Built for Students, Schools &amp; Platform Admins.
+            </h2>
+            <p className="mt-3 text-sm leading-7 text-slate-600">
+              Switch between the three dedicated portals below to see how
+              everyone works together cleanly on Prayas Prep.
+            </p>
+          </div>
+          <RoleArchitectureExplorer />
         </div>
       </section>
 

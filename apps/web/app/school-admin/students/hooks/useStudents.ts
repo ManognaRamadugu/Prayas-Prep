@@ -2,7 +2,11 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
-import type { Student, StudentFormData } from "../types/student";
+import type {
+  Student,
+  StudentFormData,
+  StudentStatus,
+} from "../types/student";
 async function downloadActivationCsv(studentIds: string[]): Promise<string> {
   const supabase = createClient();
 
@@ -72,7 +76,7 @@ type DatabaseStudent = {
   section: string;
   status: string;
 };
-
+type ExamChoice = "INHERIT" | "ALLOW" | "DENY";
 type ImportRejection = {
   row: number;
   rollNumber: string;
@@ -460,9 +464,11 @@ export function useStudents() {
       ],
     };
   }
-  async function updateStudent(
+
+async function updateStudent(
   studentId: string,
-  data: StudentFormData
+  data: StudentFormData,
+  examAccess: Record<string, ExamChoice> = {}
 ) {
   const name = data.name.trim();
   const rollNumber = data.rollNumber.trim();
@@ -500,6 +506,7 @@ export function useStudents() {
 
   const supabase = createClient();
 
+  // Save student details first.
   const { data: saved, error } = await supabase
     .from("school_students")
     .update({
@@ -522,6 +529,55 @@ export function useStudents() {
     };
   }
 
+  // Convert individual choices into database overrides.
+  const overrides = Object.entries(examAccess)
+    .filter(([, choice]) => choice !== "INHERIT")
+    .map(([examId, choice]) => ({
+      student_id: studentId,
+      exam_id: examId,
+      is_allowed: choice === "ALLOW",
+    }));
+
+  const inheritedExamIds = Object.entries(examAccess)
+    .filter(([, choice]) => choice === "INHERIT")
+    .map(([examId]) => examId);
+
+  // Save explicit Allow/Deny choices.
+  if (overrides.length > 0) {
+    const { error: overrideError } = await supabase
+      .from("school_student_exam_overrides")
+      .upsert(overrides, {
+        onConflict: "student_id,exam_id",
+      });
+
+    if (overrideError) {
+      console.error("Exam override save failed:", overrideError);
+      return {
+        success: false,
+        message:
+          "Student details were saved, but exam access could not be updated. Please retry.",
+      };
+    }
+  }
+
+  // Remove individual overrides for Inherit choices.
+  if (inheritedExamIds.length > 0) {
+    const { error: deleteError } = await supabase
+      .from("school_student_exam_overrides")
+      .delete()
+      .eq("student_id", studentId)
+      .in("exam_id", inheritedExamIds);
+
+    if (deleteError) {
+      console.error("Exam override reset failed:", deleteError);
+      return {
+        success: false,
+        message:
+          "Student details were saved, but some exam settings could not be reset. Please retry.",
+      };
+    }
+  }
+
   setStudents((previous) =>
     previous.map((student) =>
       student.id === studentId
@@ -530,7 +586,74 @@ export function useStudents() {
     )
   );
 
-  return { success: true, message: "Student updated successfully." };
+  return {
+    success: true,
+    message: "Student and exam access updated successfully.",
+  };
+}
+
+async function updateStudentStatus(
+  studentId: string,
+  nextStatus: StudentStatus,
+) {
+  try {
+    const supabase = createClient();
+
+    const {
+      data: { session },
+      error: sessionError,
+    } = await supabase.auth.getSession();
+
+    if (sessionError || !session?.access_token) {
+      throw new Error("Your session has expired. Please sign in again.");
+    }
+
+    const API =
+      process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001";
+
+    const response = await fetch(
+      `${API}/student-accounts/${studentId}/status`,
+      {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${session.access_token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          status: nextStatus === "Active" ? "ACTIVE" : "INACTIVE",
+        }),
+      },
+    );
+
+    const result = await response.json().catch(() => null);
+
+    if (!response.ok) {
+      throw new Error(
+        result?.message || "Unable to update student status.",
+      );
+    }
+
+    setStudents((previous) =>
+      previous.map((student) =>
+        student.id === studentId
+          ? { ...student, status: nextStatus }
+          : student,
+      ),
+    );
+
+    return {
+      success: true,
+      message: `Student ${nextStatus === "Active" ? "activated" : "deactivated"} successfully.`,
+    };
+  } catch (error) {
+    return {
+      success: false,
+      message:
+        error instanceof Error
+          ? error.message
+          : "Unable to update student status.",
+    };
+  }
 }
 
   
@@ -563,6 +686,7 @@ export function useStudents() {
 
   return {
     students,
+    updateStudentStatus,
     filteredStudents,
     activeCount,
     loading,

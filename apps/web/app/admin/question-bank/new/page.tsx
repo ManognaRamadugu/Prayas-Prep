@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { ArrowLeft, Plus, Trash2, Save, Send } from "lucide-react";
 
-const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3000";
+const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001";
 
 type Item = {
   id: string;
@@ -25,12 +25,14 @@ export default function NewQuestionPage() {
 
   const [exams, setExams] = useState<Item[]>([]);
   const [curricula, setCurricula] = useState<Item[]>([]);
+  const [grades, setGrades] = useState<Item[]>([]);
   const [subjects, setSubjects] = useState<Item[]>([]);
   const [chapters, setChapters] = useState<Item[]>([]);
   const [topics, setTopics] = useState<Item[]>([]);
 
   const [examId, setExamId] = useState("");
   const [curriculumId, setCurriculumId] = useState("");
+  const [gradeId, setGradeId] = useState("");
   const [subjectId, setSubjectId] = useState("");
   const [chapterId, setChapterId] = useState("");
   const [topicIds, setTopicIds] = useState<string[]>([]);
@@ -106,6 +108,10 @@ export default function NewQuestionPage() {
       return;
     }
 
+    setCurriculumId("");
+    setGradeId("");
+    setSubjectId("");
+    setChapterId("");
     void request(`/cms/curricula?examId=${encodeURIComponent(examId)}`)
       .then((data) => setCurricula(data ?? []))
       .catch((err) => setError(err.message));
@@ -113,18 +119,39 @@ export default function NewQuestionPage() {
 
   useEffect(() => {
     if (!curriculumId) {
+      setGrades([]);
+      setGradeId("");
       setSubjects([]);
       setSubjectId("");
       return;
     }
 
-    void request(`/cms/subjects?curriculumId=${encodeURIComponent(curriculumId)}`)
-      .then((data) => setSubjects(data ?? []))
+    setGradeId("");
+    setSubjectId("");
+    setChapterId("");
+    void request(`/cms/grades?curriculumId=${encodeURIComponent(curriculumId)}`)
+      .then((data) => setGrades(data ?? []))
       .catch((err) => setError(err.message));
   }, [curriculumId]);
 
   useEffect(() => {
-    if (!subjectId || !curriculumId) {
+    if (!curriculumId || !gradeId) {
+      setSubjects([]);
+      setSubjectId("");
+      return;
+    }
+
+    setSubjectId("");
+    setChapterId("");
+    void request(
+      `/cms/subjects?curriculumId=${encodeURIComponent(curriculumId)}&gradeId=${encodeURIComponent(gradeId)}`
+    )
+      .then((data) => setSubjects(data ?? []))
+      .catch((err) => setError(err.message));
+  }, [curriculumId, gradeId]);
+
+  useEffect(() => {
+    if (!subjectId || !curriculumId || !gradeId) {
       setChapters([]);
       setChapterId("");
       return;
@@ -133,17 +160,18 @@ export default function NewQuestionPage() {
     const params = new URLSearchParams({
       subjectId,
       curriculumId,
+      gradeId,
     });
 
+    setChapterId("");
     void request(`/cms/chapters?${params}`)
       .then((data) => setChapters(data ?? []))
       .catch((err) => setError(err.message));
-  }, [subjectId, curriculumId]);
+  }, [subjectId, curriculumId, gradeId]);
 
   useEffect(() => {
     if (!chapterId) {
       setTopics([]);
-      setTopicIds([]);
       return;
     }
 
@@ -352,7 +380,7 @@ export default function NewQuestionPage() {
           Choose where this question belongs.
         </p>
 
-        <div className="mt-5 grid gap-5 md:grid-cols-2">
+        <div className="mt-5 grid gap-5 md:grid-cols-2 lg:grid-cols-3">
           {[
             {
               label: "Exam",
@@ -367,6 +395,13 @@ export default function NewQuestionPage() {
               setter: setCurriculumId,
               items: curricula,
               placeholder: "Select curriculum",
+            },
+            {
+              label: "Grade / Class",
+              value: gradeId,
+              setter: setGradeId,
+              items: grades,
+              placeholder: "Select grade",
             },
             {
               label: "Subject",
@@ -428,8 +463,13 @@ export default function NewQuestionPage() {
               </div>
             )}
           </div>
-          <p className="mt-2 text-xs text-slate-400">
-            You can associate one question with multiple topics.
+          <p className="mt-2 text-xs text-slate-500">
+            Selected across grades/chapters:{" "}
+            <span className="font-bold text-blue-700">
+              {topicIds.length} topic{topicIds.length === 1 ? "" : "s"}
+            </span>
+            . You can switch grades or chapters above and check additional topics
+            to link this question to multiple grades simultaneously.
           </p>
         </div>
       </section>

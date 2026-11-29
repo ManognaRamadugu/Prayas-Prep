@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 
 import BulkUploadModal from "./components/BulkUploadModal";
+import EditStudentModal from "./components/EditStudentModal";
 import { useStudents } from "./hooks/useStudents";
 import type { Student, StudentFormData } from "./types/student";
 
@@ -39,12 +40,16 @@ export default function StudentsPage() {
     addStudent,
     importStudents,
     generateActivationCodes,
+    updateStudent,
+    updateStudentStatus,
   } = useStudents();
 
   const [showAddForm, setShowAddForm] = useState(false);
   const [showBulkUpload, setShowBulkUpload] = useState(false);
   const [selectedStudent, setSelectedStudent] =
     useState<Student | null>(null);
+  const [editingStudent, setEditingStudent] =
+  useState<Student | null>(null);
 
   const [formMessage, setFormMessage] = useState("");
   const [messageIsError, setMessageIsError] = useState(false);
@@ -95,6 +100,22 @@ export default function StudentsPage() {
       );
     }
   }
+  async function handleToggleStudentStatus(student: Student) {
+  const nextStatus =
+    student.status === "Active" ? "Inactive" : "Active";
+
+  const action = nextStatus === "Active" ? "activate" : "deactivate";
+
+  const confirmed = window.confirm(
+    `Are you sure you want to ${action} ${student.name}?`,
+  );
+
+  if (!confirmed) return;
+
+  const result = await updateStudentStatus(student.id, nextStatus);
+
+  window.alert(result.message);
+}
 
   async function handleGenerateActivationCodes() {
     if (selectedStudentIds.length === 0) {
@@ -536,16 +557,37 @@ export default function StudentsPage() {
                       </span>
                     </td>
 
-                    <td className="px-5 py-4 text-right">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedStudent(student)}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium hover:bg-slate-100"
-                      >
-                        <Eye size={15} />
-                        View
-                      </button>
-                    </td>
+                    <td className="px-5 py-4">
+  <div className="flex items-center justify-end gap-2">
+    <button
+      type="button"
+      onClick={() => setSelectedStudent(student)}
+      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium hover:bg-slate-100"
+    >
+      <Eye size={15} />
+      View
+    </button>
+
+    <button
+      type="button"
+      onClick={() => setEditingStudent(student)}
+      className="rounded-lg border border-blue-200 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50"
+    >
+      Edit
+    </button>
+    <button
+  type="button"
+  onClick={() => handleToggleStudentStatus(student)}
+  className={`rounded-lg px-3 py-2 text-xs font-semibold transition ${
+    student.status === "Active"
+      ? "bg-red-50 text-red-600 hover:bg-red-100"
+      : "bg-green-50 text-green-700 hover:bg-green-100"
+  }`}
+>
+  {student.status === "Active" ? "Deactivate" : "Activate"}
+</button>
+  </div>
+</td>
                   </tr>
                 ))}
 
@@ -825,7 +867,7 @@ export default function StudentsPage() {
             <div className="space-y-4">
               <DetailRow
                 label="Email"
-                value={selectedStudent.email}
+                value={selectedStudent.email  || "No email provided"}
               />
               <DetailRow
                 label="Class"
@@ -851,6 +893,13 @@ export default function StudentsPage() {
           </section>
         </div>
       )}
+      {editingStudent && (
+  <EditStudentModal
+    student={editingStudent}
+    onClose={() => setEditingStudent(null)}
+    onSave={updateStudent}
+  />
+)}
     </main>
   );
 }

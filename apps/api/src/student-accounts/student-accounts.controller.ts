@@ -4,6 +4,8 @@ import {
   Body,
   Controller,
   Headers,
+  Patch,
+  Param,
   Post,
   Res,
   UnauthorizedException,
@@ -108,5 +110,31 @@ export class StudentAccountsController {
     response.setHeader('Cache-Control', 'no-store, private');
 
     response.send(csv);
+  }
+    @Patch(':studentId/status')
+  async updateStudentStatus(
+    @Headers('authorization') authorization: string | undefined,
+    @Param('studentId') studentId: string,
+    @Body() body: { status?: string },
+  ) {
+    const accessToken = authorization?.startsWith('Bearer ')
+      ? authorization.slice(7)
+      : '';
+
+    if (!UUID_REGEX.test(studentId)) {
+      throw new BadRequestException('Invalid student ID.');
+    }
+
+    if (body.status !== 'ACTIVE' && body.status !== 'INACTIVE') {
+      throw new BadRequestException(
+        'Status must be ACTIVE or INACTIVE.',
+      );
+    }
+
+    return this.studentAccountsService.updateStudentStatus(
+      accessToken,
+      studentId,
+      body.status,
+    );
   }
 }

@@ -65,6 +65,124 @@ export class StudentAccountsService {
     };
   }
 
+async updateStudentStatus(
+  accessToken: string,
+  studentId: string,
+  status: 'ACTIVE' | 'INACTIVE',
+): Promise<{ id: string; status: string }> {
+  if (!accessToken) {
+    throw new UnauthorizedException('Please log in first.');
+  }
+
+  if (status !== 'ACTIVE' && status !== 'INACTIVE') {
+    throw new BadRequestException('Invalid student status.');
+  }
+
+  // Verify the logged-in user.
+  const { data: authData, error: authError } =
+    await this.supabase.auth.getUser(accessToken);
+
+  if (authError || !authData.user) {
+    throw new UnauthorizedException('Your login session is invalid.');
+  }
+
+  const userId = authData.user.id;
+
+  // Verify platform roles.
+  const { data: roleRows, error: roleError } = await this.supabase
+    .from('user_roles')
+    .select('roles!inner(name)')
+    .eq('user_id', userId);
+
+  if (roleError) {
+    throw new InternalServerErrorException(
+      'Unable to verify your platform role.',
+    );
+  }
+
+  const roleNames = (roleRows ?? []).map((row: any) => row.roles?.name);
+
+  const isSuperAdmin = roleNames.includes('SUPER_ADMIN');
+  const isSchoolAdmin = roleNames.includes('SCHOOL_ADMIN');
+  const isStudent = roleNames.includes('STUDENT');
+
+  if (isStudent || (!isSuperAdmin && !isSchoolAdmin)) {
+    throw new ForbiddenException(
+      'Your account cannot change student status.',
+    );
+  }
+
+  // Find the student.
+  const { data: student, error: studentError } = await this.supabase
+    .from('school_students')
+    .select('id, school_id, status')
+    .eq('id', studentId)
+    .maybeSingle();
+
+  if (studentError) {
+    throw new InternalServerErrorException(
+      'Unable to retrieve the student record.',
+    );
+  }
+
+  if (!student) {
+    throw new BadRequestException('Student record not found.');
+  }
+
+  // School Admins can only manage their assigned school's students.
+  if (!isSuperAdmin) {
+    const { data: memberships, error: membershipError } =
+      await this.supabase
+        .from('school_memberships')
+        .select('school_id')
+        .eq('user_id', userId)
+        .eq('membership_role', 'SCHOOL_ADMIN')
+        .eq('status', 'ACTIVE');
+
+    if (membershipError) {
+      throw new InternalServerErrorException(
+        'Unable to verify school membership.',
+      );
+    }
+
+    if (!memberships || memberships.length !== 1) {
+      throw new ForbiddenException(
+        'Your account must belong to exactly one active school.',
+      );
+    }
+
+    if (memberships[0].school_id !== student.school_id) {
+      throw new ForbiddenException(
+        'You cannot update students from another school.',
+      );
+    }
+  }
+
+  // Update status without deleting or unlinking the student.
+  const { data: updated, error: updateError } = await this.supabase
+    .from('school_students')
+    .update({ status })
+    .eq('id', studentId)
+    .select('id, status')
+    .single();   
+    
+
+  if (updateError || !updated) {
+  console.error('Student status update failed:', {
+    message: updateError?.message,
+    code: updateError?.code,
+    details: updateError?.details,
+    hint: updateError?.hint,
+  });
+
+  throw new InternalServerErrorException(
+    updateError?.message || 'Unable to update student status.',
+  );
+}
+
+  return updated;
+}
+
 
   async generateActivationCsv(
   accessToken: string,

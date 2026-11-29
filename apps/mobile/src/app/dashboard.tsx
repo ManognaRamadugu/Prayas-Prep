@@ -1,10 +1,5 @@
 import { useEffect, useState } from "react";
-import {
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 
@@ -17,9 +12,9 @@ import QuickActionGrid from "../components/dashboard/QuickActionGrid";
 
 import { colors } from "../constants/theme";
 import { getDashboardData } from "../data/dashboardConfig";
-import type { PreparationPath } from "../types/dashboard";
+import type { PreparationPath, SubjectProgress } from "../types/dashboard";
 
-import { supabase } from "../../lib/supabase";
+import { apiFetch } from "../../lib/api";
 import { getTodayStudyMinutes } from "../../lib/study";
 
 export default function DashboardScreen() {
@@ -31,88 +26,121 @@ export default function DashboardScreen() {
 
   const [loading, setLoading] = useState(true);
   const [todayStudyMinutes, setTodayStudyMinutes] = useState(0);
+  const [livePerformance, setLivePerformance] = useState<{
+    overallAccuracy: number;
+    testsCompleted: number;
+    weakestTopic: string;
+    percentile: number;
+  } | null>(null);
+  const [liveSubjects, setLiveSubjects] = useState<SubjectProgress[] | null>(
+    null
+  );
+  const [liveContinue, setLiveContinue] = useState<{
+    subjectName: string;
+    chapterName: string;
+    topicName: string;
+    progressPercent: number;
+    estimatedMinutesLeft: number;
+  } | null>(null);
 
   useEffect(() => {
     async function loadStudentData() {
       try {
-        const {
-          data: { user },
-        } = await supabase.auth.getUser();
+        const [profileRes, perfRes, syllabusRes, studyMinutes] =
+          await Promise.all([
+            apiFetch<any>("/student/profile").catch(() => null),
+            apiFetch<any>("/student/performance").catch(() => null),
+            apiFetch<any>("/student/syllabus").catch(() => null),
+            getTodayStudyMinutes().catch(() => 0),
+          ]);
 
-        if (!user) {
-          console.log("No logged-in user found");
-          return;
+        setTodayStudyMinutes(studyMinutes);
+
+        if (profileRes?.fullName) {
+          setStudentName(profileRes.fullName);
         }
-        const studyMinutes = await getTodayStudyMinutes();
-
-setTodayStudyMinutes(studyMinutes);
-
-        // Get student's name
-        const fullName = user.user_metadata?.full_name;
-
-        if (fullName) {
-          setStudentName(fullName);
-        } else if (user.email) {
-          setStudentName(user.email.split("@")[0]);
-        }
-
-        // Get preparation path
-        const { data: profile, error } = await supabase
-          .from("student_profiles")
-          .select("preparation_path")
-          .eq("user_id", user.id)
-          .single();
-
-        if (error) {
-          console.error(
-            "Error loading preparation path:",
-            error
-          );
-        } else if (profile?.preparation_path) {
+        if (profileRes?.profile?.preparation_path) {
           setPreparationPath(
-            profile.preparation_path as PreparationPath
+            profileRes.profile.preparation_path as PreparationPath
           );
+        }
+
+        if (perfRes?.summary) {
+          const weakest =
+            perfRes.topicPerformance?.[0]?.topicName ?? "Keep practicing";
+          setLivePerformance({
+            overallAccuracy: perfRes.summary.overallAccuracy ?? 0,
+            testsCompleted: perfRes.summary.submittedAttempts ?? 0,
+            percentile: Math.round(perfRes.summary.averagePercentage ?? 0),
+            weakestTopic: weakest,
+          });
+        }
+
+        if (syllabusRes?.subjects?.length) {
+          const mappedSubjects: SubjectProgress[] = syllabusRes.subjects.map(
+            (sub: any, idx: number) => {
+              const palette = [colors.primary, colors.success, colors.accent];
+              return {
+                id: sub.id,
+                name: sub.name,
+                icon:
+                  sub.name.toLowerCase().includes("chem")
+                    ? "flask-outline"
+                    : sub.name.toLowerCase().includes("math")
+                      ? "calculator-outline"
+                      : sub.name.toLowerCase().includes("bio")
+                        ? "leaf-outline"
+                        : "planet-outline",
+                progressPercent: Math.min(100, (sub.chapters?.length ?? 0) * 15),
+                accuracyPercent: perfRes?.summary?.overallAccuracy ?? 0,
+                color: palette[idx % palette.length],
+              };
+            }
+          );
+          setLiveSubjects(mappedSubjects);
+
+          const firstSub = syllabusRes.subjects[0];
+          const firstChap = firstSub?.chapters?.[0];
+          const firstTopic = firstChap?.topics?.[0];
+          if (firstSub && firstChap && firstTopic) {
+            setLiveContinue({
+              subjectName: firstSub.name,
+              chapterName: firstChap.name,
+              topicName: firstTopic.name,
+              progressPercent: 0,
+              estimatedMinutesLeft: 15,
+            });
+          }
         }
       } catch (error) {
-        console.error(
-          "Error loading student dashboard data:",
-          error
-        );
+        console.error("Error loading student dashboard data:", error);
       } finally {
         setLoading(false);
       }
     }
 
-    loadStudentData();
+    void loadStudentData();
   }, []);
 
   const data = getDashboardData(studentName, preparationPath);
 
-const dailyGoal = {
-  ...data.dailyGoal,
-  completedMinutes: todayStudyMinutes,
-};
+  const dailyGoal = {
+    ...data.dailyGoal,
+    completedMinutes: todayStudyMinutes,
+  };
 
   if (loading) {
     return (
-      <SafeAreaView
-        style={styles.safeArea}
-        edges={["top"]}
-      >
+      <SafeAreaView style={styles.safeArea} edges={["top"]}>
         <View style={styles.loadingContainer}>
-          <Text style={styles.loadingText}>
-            Loading your dashboard...
-          </Text>
+          <Text style={styles.loadingText}>Loading your dashboard...</Text>
         </View>
       </SafeAreaView>
     );
   }
 
   return (
-    <SafeAreaView
-      style={styles.safeArea}
-      edges={["top"]}
-    >
+    <SafeAreaView style={styles.safeArea} edges={["top"]}>
       <ScrollView
         style={styles.container}
         contentContainerStyle={styles.content}
@@ -121,22 +149,20 @@ const dailyGoal = {
         <DashboardHeader
           studentName={data.studentName}
           examLabel={data.examLabel}
-          unreadNotifications={data.unreadNotifications}
+          unreadNotifications={0}
         />
 
         <DailyGoalCard goal={dailyGoal} />
 
         <ContinueLearningCard
-          item={data.continueLearning}
+          item={liveContinue ?? data.continueLearning}
         />
 
         <PerformanceSnapshotCard
-          performance={data.performance}
+          performance={livePerformance ?? data.performance}
         />
 
-        <SubjectProgressSection
-          subjects={data.subjects}
-        />
+        <SubjectProgressSection subjects={liveSubjects ?? data.subjects} />
 
         <QuickActionGrid
           actions={data.quickActions}
@@ -154,16 +180,13 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: colors.background,
   },
-
   container: {
     flex: 1,
     backgroundColor: colors.background,
   },
-
   content: {
     paddingBottom: 48,
   },
-
   loadingContainer: {
     flex: 1,
     alignItems: "center",
@@ -171,7 +194,6 @@ const styles = StyleSheet.create({
     padding: 24,
     backgroundColor: colors.background,
   },
-
   loadingText: {
     color: colors.textSecondary,
     fontSize: 16,

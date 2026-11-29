@@ -13,6 +13,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import { Ionicons } from "@expo/vector-icons";
 import { router } from "expo-router";
 import { supabase } from "../../lib/supabase";
+import { API_BASE_URL } from "../../lib/api";
 
 export default function LoginScreen() {
   const [email, setEmail] = useState("");
@@ -21,16 +22,40 @@ export default function LoginScreen() {
   const [loading, setLoading] = useState(false);
 
   const handleLogin = async () => {
-    if (!email.trim() || !password) {
-      Alert.alert("Missing details", "Please enter your email and password.");
+    const identifier = email.trim();
+    if (!identifier || !password) {
+      Alert.alert(
+        "Missing details",
+        "Please enter your username or email and password."
+      );
       return;
     }
 
     try {
       setLoading(true);
 
+      let loginEmail = identifier;
+      const isEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(identifier);
+
+      if (!isEmail) {
+        const res = await fetch(
+          `${API_BASE_URL}/student-accounts/resolve-username`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ username: identifier }),
+          }
+        );
+        const body = await res.json().catch(() => null);
+        if (!res.ok || !body?.email) {
+          Alert.alert("Login failed", "Invalid username or password.");
+          return;
+        }
+        loginEmail = body.email;
+      }
+
       const { error } = await supabase.auth.signInWithPassword({
-        email: email.trim(),
+        email: loginEmail,
         password,
       });
 
@@ -38,9 +63,7 @@ export default function LoginScreen() {
         Alert.alert("Login failed", error.message);
         return;
       }
-
-      router.replace("/onboarding");
-    } catch (error) {
+    } catch {
       Alert.alert("Something went wrong", "Please try again.");
     } finally {
       setLoading(false);
@@ -79,12 +102,12 @@ export default function LoginScreen() {
           {/* Form */}
           <View style={styles.form}>
 
-            {/* Email */}
-            <Text style={styles.label}>EMAIL</Text>
+            {/* Email or Username */}
+            <Text style={styles.label}>USERNAME OR EMAIL</Text>
 
             <View style={styles.inputContainer}>
               <Ionicons
-                name="mail-outline"
+                name="person-outline"
                 size={20}
                 color="#8B98AD"
                 style={styles.inputIcon}
@@ -93,9 +116,8 @@ export default function LoginScreen() {
               <TextInput
                 value={email}
                 onChangeText={setEmail}
-                placeholder="Enter your email"
+                placeholder="Enter your username or email"
                 placeholderTextColor="#68758A"
-                keyboardType="email-address"
                 autoCapitalize="none"
                 style={styles.input}
               />

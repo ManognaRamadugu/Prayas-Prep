@@ -11,6 +11,7 @@ import {
 
 import { ConfigService } from '@nestjs/config';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import { resolveFilteredTopicIds } from '../common/syllabus-filter.helper';
 
 type QuestionInput = {
   question_text: string;
@@ -240,6 +241,7 @@ async getGrades(token: string, curriculumId?: string) {
     subjectId?: string,
     curriculumId?: string,
     gradeId?: string,
+    includeInactive = false,
   ) {
     await this.authorize(token);
 
@@ -264,8 +266,11 @@ async getGrades(token: string, curriculumId?: string) {
           grade_id
         )
       `)
-      .eq('is_active', true)
       .order('sequence');
+
+    if (!includeInactive) {
+      query = query.eq('is_active', true);
+    }
 
     if (subjectId) {
       query = query.eq(
@@ -296,18 +301,23 @@ async getGrades(token: string, curriculumId?: string) {
 });
 
 return filteredData;
-
-    return data ?? [];
   }
 
-  
-  async getTopics(token: string, chapterId?: string) {
+  async getTopics(
+    token: string,
+    chapterId?: string,
+    includeInactive = false,
+  ) {
     await this.authorize(token);
 
     let query = this.db
       .from('topics')
       .select('id,chapter_id,name,description,sequence,is_active')
       .order('sequence');
+
+    if (!includeInactive) {
+      query = query.eq('is_active', true);
+    }
 
     if (chapterId) query = query.eq('chapter_id', chapterId);
 
@@ -657,14 +667,33 @@ return filteredData;
 
   async getQuestions(
     token: string,
-    filters: { topicId?: string; status?: string; search?: string },
+    filters: {
+      examId?: string;
+      curriculumId?: string;
+      gradeId?: string;
+      subjectId?: string;
+      chapterId?: string;
+      topicId?: string;
+      status?: string;
+      questionType?: string;
+      difficulty?: string;
+      sourceType?: string;
+      ownership?: string;
+      search?: string;
+    },
   ) {
     await this.authorize(token);
+
+    const matchingTopicIds = await resolveFilteredTopicIds(this.db, filters);
+    if (matchingTopicIds !== null && matchingTopicIds.length === 0) {
+      return [];
+    }
 
     let query = this.db
       .from('questions')
       .select(`
         id,
+        school_id,
         question_text,
         question_type,
         difficulty,
@@ -672,26 +701,56 @@ return filteredData;
         negative_marks,
         status,
         source_type,
+        tags,
         created_at,
         question_topics(topic_id)
       `)
       .order('created_at', { ascending: false });
 
     if (filters.status) query = query.eq('status', filters.status);
-    if (filters.search) {
-      query = query.ilike('question_text', `%${filters.search}%`);
+    if (filters.questionType) {
+      query = query.eq('question_type', filters.questionType.toUpperCase());
+    }
+    if (filters.difficulty) {
+      query = query.eq('difficulty', filters.difficulty.toUpperCase());
+    }
+    if (filters.sourceType) {
+      query = query.eq('source_type', filters.sourceType.toUpperCase());
+    }
+    if (filters.ownership === 'MASTER') {
+      query = query.is('school_id', null);
+    } else if (filters.ownership === 'SCHOOL') {
+      query = query.not('school_id', 'is', null);
     }
 
     const { data, error } = await query;
     if (error) await this.failOnError(error, 'Unable to load questions.');
 
-    if (!filters.topicId) return data;
+    const searchTerm = filters.search?.trim().toLowerCase() ?? '';
+    const topicSet = matchingTopicIds ? new Set(matchingTopicIds) : null;
 
-    return (data ?? []).filter((question: any) =>
-      question.question_topics?.some(
-        (link: any) => link.topic_id === filters.topicId,
-      ),
-    );
+    return (data ?? []).filter((question: any) => {
+      if (topicSet) {
+        const hasTopic = question.question_topics?.some((link: any) =>
+          topicSet.has(link.topic_id),
+        );
+        if (!hasTopic) return false;
+      }
+
+      if (searchTerm) {
+        const textMatch = String(question.question_text ?? '')
+          .toLowerCase()
+          .includes(searchTerm);
+        const tagMatch = Array.isArray(question.tags)
+          ? question.tags.some((t: string) =>
+              t.toLowerCase().includes(searchTerm),
+            )
+          : false;
+        if (!textMatch && !tagMatch) return false;
+      }
+
+      return true;
+    });
   }
 
   async getQuestion(token: string, id: string) {
@@ -750,10 +809,19 @@ return filteredData;
 
     if (
       input.question_type === 'SINGLE_CHOICE' ||
-      input.question_type === 'MULTIPLE_CHOICE'
+      input.question_type === 'MULTIPLE_CHOICE' ||
+      input.question_type === 'TRUE_FALSE'
     ) {
       const options = input.options ?? [];
       const correct = options.filter((option) => option.is_correct);
+
+      if (
+        input.question_type === 'TRUE_FALSE' &&
+        options.length === 0 &&
+        input.answer_text?.trim()
+      ) {
+        return;
+      }
 
       if (options.length < 2 || correct.length === 0) {
         throw new BadRequestException(
@@ -762,11 +830,12 @@ return filteredData;
       }
 
       if (
-        input.question_type === 'SINGLE_CHOICE' &&
+        (input.question_type === 'SINGLE_CHOICE' ||
+          input.question_type === 'TRUE_FALSE') &&
         correct.length !== 1
       ) {
         throw new BadRequestException(
-          'Single-choice questions require exactly one correct option.',
+          'Single-choice and True/False questions require exactly one correct option.',
         );
       }
     } else if (!input.answer_text?.trim()) {
@@ -992,6 +1061,7 @@ const questionId = question.id;
         question_text: input.question_text.trim(),
         question_type: input.question_type,
         difficulty: input.difficulty,
+        source_type: input.source_type ?? 'VERIFIED',
         explanation: input.explanation ?? null,
         hint: input.hint ?? null,
         marks: input.marks ?? 1,
@@ -1002,6 +1072,54 @@ const questionId = question.id;
       .eq('id', id);
 
     if (error) await this.failOnError(error, 'Unable to update question.');
+
+    if (Array.isArray(input.topic_ids)) {
+      const topicIds = [...new Set(input.topic_ids)];
+      if (!topicIds.length) {
+        throw new BadRequestException('Select at least one topic.');
+      }
+
+      await this.db.from('question_topics').delete().eq('question_id', id);
+      const { error: linkError } = await this.db
+        .from('question_topics')
+        .insert(
+          topicIds.map((topicId) => ({
+            question_id: id,
+            topic_id: topicId,
+          })),
+        );
+      if (linkError) await this.failOnError(linkError, 'Unable to update question topics.');
+    }
+
+    if (input.question_type === 'NUMERICAL') {
+      await this.db.from('question_options').delete().eq('question_id', id);
+      await this.db.from('question_answers').delete().eq('question_id', id);
+      if (input.answer_text?.trim()) {
+        const { error: answerError } = await this.db
+          .from('question_answers')
+          .insert({
+            question_id: id,
+            answer_text: input.answer_text.trim(),
+          });
+        if (answerError) await this.failOnError(answerError, 'Unable to update question answer.');
+      }
+    } else if (Array.isArray(input.options)) {
+      await this.db.from('question_answers').delete().eq('question_id', id);
+      await this.db.from('question_options').delete().eq('question_id', id);
+      if (input.options.length) {
+        const { error: optionError } = await this.db
+          .from('question_options')
+          .insert(
+            input.options.map((option, index) => ({
+              question_id: id,
+              option_text: option.option_text.trim(),
+              option_order: index + 1,
+              is_correct: option.is_correct,
+            })),
+          );
+        if (optionError) await this.failOnError(optionError, 'Unable to update question options.');
+      }
+    }
 
     return { id, updated: true };
   }
@@ -1099,5 +1217,737 @@ const questionId = question.id;
     }
 
     return { id, status: 'PUBLISHED' };
+  }
+
+  async archiveQuestion(token: string, id: string) {
+    await this.authorize(token);
+
+    const { data, error } = await this.db
+      .from('questions')
+      .update({
+        status: 'ARCHIVED',
+        is_active: false,
+      })
+      .eq('id', id)
+      .select('id')
+      .maybeSingle();
+
+    if (error) await this.failOnError(error, 'Unable to archive question.');
+    if (!data) throw new NotFoundException('Question not found.');
+
+    return { id, status: 'ARCHIVED' };
+  }
+
+  async createQuestionVersion(token: string, id: string) {
+    const userId = await this.authorize(token);
+
+    const existing = await this.getQuestion(token, id);
+
+    const { data: cloned, error: insertError } = await this.db
+      .from('questions')
+      .insert({
+        question_text: existing.question_text,
+        question_type: existing.question_type,
+        difficulty: existing.difficulty,
+        source_type: existing.source_type ?? 'VERIFIED',
+        explanation: existing.explanation ?? null,
+        hint: existing.hint ?? null,
+        marks: existing.marks ?? 1,
+        negative_marks: existing.negative_marks ?? 0,
+        tags: existing.tags ?? [],
+        is_group_question: existing.is_group_question ?? false,
+        version: Number(existing.version ?? 1) + 1,
+        status: 'DRAFT',
+        is_active: false,
+        created_by: userId,
+      })
+      .select('id')
+      .single();
+
+    if (insertError || !cloned) {
+      await this.failOnError(insertError, 'Unable to create new question version.');
+    }
+
+    const newId = cloned!.id;
+
+    try {
+      if (existing.question_options?.length) {
+        const { error: optErr } = await this.db.from('question_options').insert(
+          existing.question_options.map((o: any) => ({
+            question_id: newId,
+            option_text: o.option_text,
+            option_order: o.option_order,
+            is_correct: o.is_correct,
+          })),
+        );
+        if (optErr) throw optErr;
+      }
+
+      if (existing.question_answers?.length) {
+        const { error: ansErr } = await this.db.from('question_answers').insert(
+          existing.question_answers.map((a: any) => ({
+            question_id: newId,
+            answer_text: a.answer_text,
+          })),
+        );
+        if (ansErr) throw ansErr;
+      }
+
+      if (existing.question_topics?.length) {
+        const { error: topErr } = await this.db.from('question_topics').insert(
+          existing.question_topics.map((t: any) => ({
+            question_id: newId,
+            topic_id: t.topic_id,
+          })),
+        );
+        if (topErr) throw topErr;
+      }
+
+      return { id: newId, status: 'DRAFT' };
+    } catch (err) {
+      await this.db.from('questions').delete().eq('id', newId);
+      await this.failOnError(err, 'Unable to clone question details.');
+    }
+  }
+
+  async createExam(
+    token: string,
+    body: { name: string; code: string; description?: string },
+  ) {
+    await this.authorize(token);
+    const name = body.name?.trim();
+    const code = body.code?.trim().toUpperCase();
+    if (!name || !code) {
+      throw new BadRequestException('Exam name and code are required.');
+    }
+
+    const { data, error } = await this.db
+      .from('exams')
+      .insert({
+        name,
+        code,
+        description: body.description?.trim() || null,
+        is_active: true,
+      })
+      .select('id,name,code,description,is_active')
+      .single();
+
+    if (error?.code === '23505') {
+      throw new ConflictException('An exam with this code already exists.');
+    }
+    if (error) await this.failOnError(error, 'Unable to create exam.');
+    return data;
+  }
+
+  async updateExam(
+    token: string,
+    id: string,
+    body: { name?: string; code?: string; description?: string; is_active?: boolean },
+  ) {
+    await this.authorize(token);
+    const update: Record<string, any> = {};
+    if (body.name !== undefined) {
+      if (!body.name.trim()) throw new BadRequestException('Exam name cannot be empty.');
+      update.name = body.name.trim();
+    }
+    if (body.code !== undefined) {
+      if (!body.code.trim()) throw new BadRequestException('Exam code cannot be empty.');
+      update.code = body.code.trim().toUpperCase();
+    }
+    if (body.description !== undefined) update.description = body.description.trim() || null;
+    if (body.is_active !== undefined) update.is_active = body.is_active;
+
+    if (!Object.keys(update).length) {
+      throw new BadRequestException('No exam updates provided.');
+    }
+
+    const { data, error } = await this.db
+      .from('exams')
+      .update(update)
+      .eq('id', id)
+      .select('id,name,code,description,is_active')
+      .maybeSingle();
+
+    if (error?.code === '23505') {
+      throw new ConflictException('An exam with this code already exists.');
+    }
+    if (error) await this.failOnError(error, 'Unable to update exam.');
+    if (!data) throw new NotFoundException('Exam not found.');
+    return data;
+  }
+
+  async createCurriculum(
+    token: string,
+    body: { exam_id: string; name: string; description?: string },
+  ) {
+    await this.authorize(token);
+    const name = body.name?.trim();
+    if (!body.exam_id || !name) {
+      throw new BadRequestException('Exam and curriculum name are required.');
+    }
+
+    const { data, error } = await this.db
+      .from('curricula')
+      .insert({
+        exam_id: body.exam_id,
+        name,
+        description: body.description?.trim() || null,
+        is_active: true,
+      })
+      .select('id,exam_id,academic_level_id,name,description,is_active')
+      .single();
+
+    if (error?.code === '23505') {
+      throw new ConflictException('This curriculum already exists for the exam.');
+    }
+    if (error) await this.failOnError(error, 'Unable to create curriculum.');
+    return data;
+  }
+
+  async updateCurriculum(
+    token: string,
+    id: string,
+    body: { name?: string; description?: string; is_active?: boolean },
+  ) {
+    await this.authorize(token);
+    const update: Record<string, any> = {};
+    if (body.name !== undefined) {
+      if (!body.name.trim()) throw new BadRequestException('Curriculum name cannot be empty.');
+      update.name = body.name.trim();
+    }
+    if (body.description !== undefined) update.description = body.description.trim() || null;
+    if (body.is_active !== undefined) update.is_active = body.is_active;
+
+    if (!Object.keys(update).length) {
+      throw new BadRequestException('No curriculum updates provided.');
+    }
+
+    const { data, error } = await this.db
+      .from('curricula')
+      .update(update)
+      .eq('id', id)
+      .select('id,exam_id,academic_level_id,name,description,is_active')
+      .maybeSingle();
+
+    if (error) await this.failOnError(error, 'Unable to update curriculum.');
+    if (!data) throw new NotFoundException('Curriculum not found.');
+    return data;
+  }
+
+  async assignCurriculumGrade(
+    token: string,
+    curriculumId: string,
+    body: { grade_id: string; sequence?: number },
+  ) {
+    await this.authorize(token);
+    if (!body.grade_id) {
+      throw new BadRequestException('Grade ID is required.');
+    }
+
+    const { data, error } = await this.db
+      .from('curriculum_grades')
+      .insert({
+        curriculum_id: curriculumId,
+        grade_id: body.grade_id,
+        sequence: body.sequence ?? 1,
+      })
+      .select('id,curriculum_id,grade_id,sequence')
+      .single();
+
+    if (error?.code === '23505') {
+      throw new ConflictException('This grade is already assigned to the curriculum.');
+    }
+    if (error) await this.failOnError(error, 'Unable to assign grade.');
+    return data;
+  }
+
+  async removeCurriculumGrade(
+    token: string,
+    curriculumId: string,
+    gradeId: string,
+  ) {
+    await this.authorize(token);
+
+    const { error } = await this.db
+      .from('curriculum_grades')
+      .delete()
+      .eq('curriculum_id', curriculumId)
+      .eq('grade_id', gradeId);
+
+    if (error) await this.failOnError(error, 'Unable to remove grade mapping.');
+    return { deleted: true };
+  }
+
+  async updateSubjectMapping(
+    token: string,
+    mappingId: string,
+    body: { name?: string; code?: string; sequence?: number; is_active?: boolean },
+  ) {
+    await this.authorize(token);
+
+    const { data: mapping, error: findErr } = await this.db
+      .from('curriculum_subjects')
+      .select('id, subject_id')
+      .eq('id', mappingId)
+      .maybeSingle();
+
+    if (findErr) await this.failOnError(findErr, 'Unable to find subject mapping.');
+    if (!mapping) throw new NotFoundException('Subject mapping not found.');
+
+    if (body.sequence !== undefined) {
+      const { error: seqErr } = await this.db
+        .from('curriculum_subjects')
+        .update({ sequence: body.sequence })
+        .eq('id', mappingId);
+      if (seqErr) await this.failOnError(seqErr, 'Unable to update subject order.');
+    }
+
+    const subjectUpdate: Record<string, any> = {};
+    if (body.name !== undefined) {
+      if (!body.name.trim()) throw new BadRequestException('Subject name cannot be empty.');
+      subjectUpdate.name = body.name.trim();
+    }
+    if (body.code !== undefined) {
+      if (!body.code.trim()) throw new BadRequestException('Subject code cannot be empty.');
+      subjectUpdate.code = body.code.trim().toUpperCase();
+    }
+    if (body.is_active !== undefined) {
+      subjectUpdate.is_active = body.is_active;
+    }
+
+    if (Object.keys(subjectUpdate).length) {
+      const { error: subErr } = await this.db
+        .from('subjects')
+        .update(subjectUpdate)
+        .eq('id', mapping.subject_id);
+      if (subErr) await this.failOnError(subErr, 'Unable to update subject.');
+    }
+
+    return { mappingId, updated: true };
+  }
+
+  async deleteSubjectMapping(token: string, mappingId: string) {
+    await this.authorize(token);
+
+    const { count } = await this.db
+      .from('chapters')
+      .select('id', { count: 'exact', head: true })
+      .eq('curriculum_subject_id', mappingId);
+
+    if ((count ?? 0) > 0) {
+      throw new BadRequestException(
+        'Cannot remove a subject mapping that still has chapters. Deactivate chapters first.',
+      );
+    }
+
+    const { error } = await this.db
+      .from('curriculum_subjects')
+      .delete()
+      .eq('id', mappingId);
+
+    if (error) await this.failOnError(error, 'Unable to remove subject mapping.');
+    return { deleted: true };
+  }
+
+  async getTopicIndex(token: string) {
+    await this.authorize(token);
+
+    const [examsRes, curriculaRes, gradesRes, subjectsRes, csRes, chaptersRes, topicsRes] =
+      await Promise.all([
+        this.db.from('exams').select('id, name, code').eq('is_active', true),
+        this.db.from('curricula').select('id, exam_id, name').eq('is_active', true),
+        this.db.from('grades').select('id, name, code, sequence').eq('is_active', true),
+        this.db.from('subjects').select('id, name, code').eq('is_active', true),
+        this.db.from('curriculum_subjects').select('id, curriculum_id, subject_id, grade_id'),
+        this.db.from('chapters').select('id, curriculum_subject_id, name').eq('is_active', true),
+        this.db.from('topics').select('id, chapter_id, name').eq('is_active', true),
+      ]);
+
+    if (
+      examsRes.error ||
+      curriculaRes.error ||
+      gradesRes.error ||
+      subjectsRes.error ||
+      csRes.error ||
+      chaptersRes.error ||
+      topicsRes.error
+    ) {
+      throw new InternalServerErrorException('Unable to load syllabus topic index.');
+    }
+
+    const examMap = new Map((examsRes.data ?? []).map((e: any) => [e.id, e]));
+    const currMap = new Map((curriculaRes.data ?? []).map((c: any) => [c.id, c]));
+    const gradeMap = new Map((gradesRes.data ?? []).map((g: any) => [g.id, g]));
+    const subMap = new Map((subjectsRes.data ?? []).map((s: any) => [s.id, s]));
+    const csMap = new Map((csRes.data ?? []).map((m: any) => [m.id, m]));
+    const chMap = new Map((chaptersRes.data ?? []).map((ch: any) => [ch.id, ch]));
+
+    return (topicsRes.data ?? [])
+      .map((topic: any) => {
+        const chapter = chMap.get(topic.chapter_id);
+        const mapping = chapter ? csMap.get(chapter.curriculum_subject_id) : null;
+        const subject = mapping ? subMap.get(mapping.subject_id) : null;
+        const curriculum = mapping ? currMap.get(mapping.curriculum_id) : null;
+        const exam = curriculum ? examMap.get(curriculum.exam_id) : null;
+        const grade = mapping?.grade_id ? gradeMap.get(mapping.grade_id) : null;
+        if (!chapter || !subject || !curriculum || !exam) return null;
+        return {
+          topic_id: topic.id,
+          topic_name: topic.name,
+          chapter_id: chapter.id,
+          chapter_name: chapter.name,
+          subject_id: subject.id,
+          subject_name: subject.name,
+          subject_code: subject.code,
+          grade_id: grade?.id ?? null,
+          grade_name: grade?.name ?? 'All Grades',
+          grade_sequence: grade?.sequence ?? 0,
+          curriculum_id: curriculum.id,
+          curriculum_name: curriculum.name,
+          exam_id: exam.id,
+          exam_name: exam.name,
+          exam_code: exam.code,
+        };
+      })
+      .filter(Boolean);
+  }
+
+  async bulkImportSyllabus(
+    token: string,
+    rows: Array<{
+      exam_name?: string;
+      exam_code?: string;
+      curriculum_name?: string;
+      grade_name?: string;
+      grade_code?: string;
+      subject_name: string;
+      subject_code?: string;
+      chapter_name: string;
+      chapter_description?: string;
+      topic_name: string;
+      topic_description?: string;
+      sequence?: number;
+    }>,
+  ) {
+    await this.authorize(token);
+
+    if (!Array.isArray(rows) || rows.length === 0) {
+      throw new BadRequestException('No syllabus rows provided for import.');
+    }
+    if (rows.length > 1000) {
+      throw new BadRequestException('Maximum 1,000 syllabus rows per import.');
+    }
+
+    const [
+      examsRes,
+      curriculaRes,
+      gradesRes,
+      cgRes,
+      subjectsRes,
+      csRes,
+      chaptersRes,
+      topicsRes,
+    ] = await Promise.all([
+      this.db.from('exams').select('id, name, code'),
+      this.db.from('curricula').select('id, exam_id, name'),
+      this.db.from('grades').select('id, name, code, sequence'),
+      this.db.from('curriculum_grades').select('id, curriculum_id, grade_id, sequence'),
+      this.db.from('subjects').select('id, exam_id, name, code'),
+      this.db.from('curriculum_subjects').select('id, curriculum_id, subject_id, grade_id'),
+      this.db.from('chapters').select('id, curriculum_subject_id, name, sequence'),
+      this.db.from('topics').select('id, chapter_id, name, sequence'),
+    ]);
+
+    if (
+      examsRes.error ||
+      curriculaRes.error ||
+      gradesRes.error ||
+      cgRes.error ||
+      subjectsRes.error ||
+      csRes.error ||
+      chaptersRes.error ||
+      topicsRes.error
+    ) {
+      throw new InternalServerErrorException('Unable to load syllabus catalogs.');
+    }
+
+    const exams = [...(examsRes.data ?? [])];
+    const curricula = [...(curriculaRes.data ?? [])];
+    const grades = [...(gradesRes.data ?? [])];
+    const currGrades = [...(cgRes.data ?? [])];
+    const subjects = [...(subjectsRes.data ?? [])];
+    const currSubjects = [...(csRes.data ?? [])];
+    const chapters = [...(chaptersRes.data ?? [])];
+    const topics = [...(topicsRes.data ?? [])];
+
+    const stats = {
+      processed: 0,
+      createdExams: 0,
+      createdCurricula: 0,
+      createdSubjects: 0,
+      createdChapters: 0,
+      createdTopics: 0,
+      skippedExistingTopics: 0,
+    };
+
+    const normalize = (v?: string) => String(v ?? '').trim().toLowerCase();
+    const toCode = (v: string, max = 16) =>
+      v
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, max) || 'ITEM';
+
+    const matchGrade = (label: string) => {
+      const needle = normalize(label);
+      if (!needle) return null;
+      const stripPrefix = (v: string) => v.replace(/^(?:class|grade)\s+/i, '');
+      return (
+        grades.find(
+          (g: any) =>
+            normalize(g.name) === needle ||
+            normalize(g.code) === needle ||
+            stripPrefix(normalize(g.name)) === stripPrefix(needle),
+        ) ?? null
+      );
+    };
+
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      const examLabel = row.exam_name?.trim() || row.exam_code?.trim();
+      const examCodeInput = row.exam_code?.trim().toUpperCase();
+      const subjectName = row.subject_name?.trim();
+      const chapterName = row.chapter_name?.trim();
+      const topicName = row.topic_name?.trim();
+
+      if (!examLabel || !subjectName || !chapterName || !topicName) {
+        throw new BadRequestException(
+          `Row ${i + 2}: Exam, Subject, Chapter, and Topic are required.`,
+        );
+      }
+
+      // 1. Exam
+      let exam = exams.find(
+        (e: any) =>
+          (examCodeInput && normalize(e.code) === normalize(examCodeInput)) ||
+          normalize(e.name) === normalize(examLabel) ||
+          normalize(e.code) === normalize(examLabel),
+      );
+      if (!exam) {
+        const code = examCodeInput || toCode(examLabel, 20);
+        const { data: createdExam, error } = await this.db
+          .from('exams')
+          .insert({
+            name: row.exam_name?.trim() || examLabel,
+            code,
+            is_active: true,
+          })
+          .select('id, name, code')
+          .single();
+        if (error || !createdExam) {
+          throw new BadRequestException(
+            `Row ${i + 2}: Unable to create exam "${examLabel}".`,
+          );
+        }
+        exam = createdExam;
+        exams.push(exam);
+        stats.createdExams += 1;
+      }
+
+      // 2. Curriculum
+      const curriculumName = row.curriculum_name?.trim() || `${exam.name} Main`;
+      let curriculum = curricula.find(
+        (c: any) =>
+          c.exam_id === exam.id && normalize(c.name) === normalize(curriculumName),
+      );
+      if (!curriculum) {
+        const { data: createdCurr, error } = await this.db
+          .from('curricula')
+          .insert({
+            exam_id: exam.id,
+            name: curriculumName,
+            is_active: true,
+          })
+          .select('id, exam_id, name')
+          .single();
+        if (error || !createdCurr) {
+          throw new BadRequestException(
+            `Row ${i + 2}: Unable to create curriculum "${curriculumName}".`,
+          );
+        }
+        curriculum = createdCurr;
+        curricula.push(curriculum);
+        stats.createdCurricula += 1;
+      }
+
+      // 3. Grades (supports comma/semicolon-separated multiple grades)
+      const gradeRaw = row.grade_name?.trim() || row.grade_code?.trim() || '';
+      const gradeLabels = gradeRaw
+        .split(/[,;|]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+      if (gradeLabels.length === 0) {
+        throw new BadRequestException(
+          `Row ${i + 2}: At least one Grade / Class is required.`,
+        );
+      }
+
+      for (const gLabel of gradeLabels) {
+        const grade = matchGrade(gLabel);
+        if (!grade) {
+          throw new BadRequestException(
+            `Row ${i + 2}: Grade "${gLabel}" was not found in system grades.`,
+          );
+        }
+
+        const cgExists = currGrades.find(
+          (cg: any) =>
+            cg.curriculum_id === curriculum.id && cg.grade_id === grade.id,
+        );
+        if (!cgExists) {
+          const { data: createdCg, error: cgErr } = await this.db
+            .from('curriculum_grades')
+            .insert({
+              curriculum_id: curriculum.id,
+              grade_id: grade.id,
+              sequence: grade.sequence ?? currGrades.length + 1,
+            })
+            .select('id, curriculum_id, grade_id, sequence')
+            .single();
+          if (cgErr) {
+            throw new BadRequestException(
+              `Row ${i + 2}: Unable to link grade "${grade.name}".`,
+            );
+          }
+          if (createdCg) currGrades.push(createdCg);
+        }
+
+        // 4. Subject + CurriculumSubject mapping
+        const subCode = row.subject_code?.trim().toUpperCase() || toCode(subjectName, 16);
+        let subject = subjects.find(
+          (s: any) =>
+            s.exam_id === exam.id &&
+            (normalize(s.code) === normalize(subCode) ||
+              normalize(s.name) === normalize(subjectName)),
+        );
+        if (!subject) {
+          const { data: createdSub, error: subErr } = await this.db
+            .from('subjects')
+            .insert({
+              exam_id: exam.id,
+              name: subjectName,
+              code: subCode,
+              display_order: subjects.filter((s: any) => s.exam_id === exam.id).length + 1,
+              is_active: true,
+            })
+            .select('id, exam_id, name, code')
+            .single();
+          if (subErr || !createdSub) {
+            throw new BadRequestException(
+              `Row ${i + 2}: Unable to create subject "${subjectName}".`,
+            );
+          }
+          subject = createdSub;
+          subjects.push(subject);
+          stats.createdSubjects += 1;
+        }
+
+        let cs = currSubjects.find(
+          (m: any) =>
+            m.curriculum_id === curriculum.id &&
+            m.subject_id === subject.id &&
+            m.grade_id === grade.id,
+        );
+        if (!cs) {
+          const { data: createdCs, error: csErr } = await this.db
+            .from('curriculum_subjects')
+            .insert({
+              curriculum_id: curriculum.id,
+              subject_id: subject.id,
+              grade_id: grade.id,
+              sequence: currSubjects.length + 1,
+            })
+            .select('id, curriculum_id, subject_id, grade_id')
+            .single();
+          if (csErr || !createdCs) {
+            throw new BadRequestException(
+              `Row ${i + 2}: Unable to map subject "${subjectName}" to "${grade.name}".`,
+            );
+          }
+          cs = createdCs;
+          currSubjects.push(cs);
+        }
+
+        // 5. Chapter
+        let chapter = chapters.find(
+          (ch: any) =>
+            ch.curriculum_subject_id === cs.id &&
+            normalize(ch.name) === normalize(chapterName),
+        );
+        if (!chapter) {
+          const seq =
+            row.sequence && Number.isInteger(Number(row.sequence))
+              ? Number(row.sequence)
+              : chapters.filter((ch: any) => ch.curriculum_subject_id === cs.id)
+                  .length + 1;
+          const { data: createdCh, error: chErr } = await this.db
+            .from('chapters')
+            .insert({
+              curriculum_subject_id: cs.id,
+              name: chapterName,
+              description: row.chapter_description?.trim() || null,
+              sequence: seq,
+              is_active: true,
+            })
+            .select('id, curriculum_subject_id, name, sequence')
+            .single();
+          if (chErr || !createdCh) {
+            throw new BadRequestException(
+              `Row ${i + 2}: Unable to create chapter "${chapterName}".`,
+            );
+          }
+          chapter = createdCh;
+          chapters.push(chapter);
+          stats.createdChapters += 1;
+        }
+
+        // 6. Topic
+        const topicExists = topics.find(
+          (t: any) =>
+            t.chapter_id === chapter.id &&
+            normalize(t.name) === normalize(topicName),
+        );
+        if (topicExists) {
+          stats.skippedExistingTopics += 1;
+        } else {
+          const seq =
+            topics.filter((t: any) => t.chapter_id === chapter.id).length + 1;
+          const { data: createdTopic, error: topErr } = await this.db
+            .from('topics')
+            .insert({
+              chapter_id: chapter.id,
+              name: topicName,
+              description: row.topic_description?.trim() || null,
+              sequence: seq,
+              is_active: true,
+            })
+            .select('id, chapter_id, name, sequence')
+            .single();
+          if (topErr || !createdTopic) {
+            throw new BadRequestException(
+              `Row ${i + 2}: Unable to create topic "${topicName}".`,
+            );
+          }
+          topics.push(createdTopic);
+          stats.createdTopics += 1;
+        }
+
+        stats.processed += 1;
+      }
+    }
+
+    return stats;
   }
 }

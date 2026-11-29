@@ -153,7 +153,32 @@ export default function RootLayout() {
         />
 
         <Stack.Screen
+          name="practice"
+          options={{ headerShown: false }}
+        />
+
+        <Stack.Screen
+          name="tests"
+          options={{ headerShown: false }}
+        />
+
+        <Stack.Screen
+          name="performance"
+          options={{ headerShown: false }}
+        />
+
+        <Stack.Screen
+          name="doubts"
+          options={{ headerShown: false }}
+        />
+
+        <Stack.Screen
           name="history"
+          options={{ headerShown: false }}
+        />
+
+        <Stack.Screen
+          name="history-review"
           options={{ headerShown: false }}
         />
       </Stack>

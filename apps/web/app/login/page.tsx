@@ -112,9 +112,14 @@ export default function LoginPage() {
         });
 
       if (loginError || !authData.user) {
-        setError("Invalid username/email or password.");
-        return;
-      }
+  console.error("SUPABASE LOGIN ERROR:", loginError);
+
+  setError(
+    loginError?.message || "Supabase authentication failed."
+  );
+
+  return;
+}
 
       // 4. Find the roles assigned to this user.
       const { data: assignments, error: roleError } = await supabase

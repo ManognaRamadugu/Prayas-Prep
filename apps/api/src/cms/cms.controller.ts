@@ -2,6 +2,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Headers,
   Param,
@@ -44,12 +45,14 @@ export class CmsController {
     @Query('subjectId') subjectId?: string,
     @Query('curriculumId') curriculumId?: string,
     @Query('gradeId') gradeId?: string,
+    @Query('includeInactive') includeInactive?: string,
   ) {
     return this.cms.getChapters(
       this.token(auth),
       subjectId,
       curriculumId,
       gradeId,
+      includeInactive === 'true',
     );
   }
 
@@ -70,20 +73,43 @@ export class CmsController {
   getTopics(
     @Headers('authorization') auth: string,
     @Query('chapterId') chapterId?: string,
+    @Query('includeInactive') includeInactive?: string,
   ) {
-    return this.cms.getTopics(this.token(auth), chapterId);
+    return this.cms.getTopics(
+      this.token(auth),
+      chapterId,
+      includeInactive === 'true',
+    );
   }
 
   @Get('questions')
   getQuestions(
     @Headers('authorization') auth: string,
+    @Query('examId') examId?: string,
+    @Query('curriculumId') curriculumId?: string,
+    @Query('gradeId') gradeId?: string,
+    @Query('subjectId') subjectId?: string,
+    @Query('chapterId') chapterId?: string,
     @Query('topicId') topicId?: string,
     @Query('status') status?: string,
+    @Query('questionType') questionType?: string,
+    @Query('difficulty') difficulty?: string,
+    @Query('sourceType') sourceType?: string,
+    @Query('ownership') ownership?: string,
     @Query('search') search?: string,
   ) {
     return this.cms.getQuestions(this.token(auth), {
+      examId,
+      curriculumId,
+      gradeId,
+      subjectId,
+      chapterId,
       topicId,
       status,
+      questionType,
+      difficulty,
+      sourceType,
+      ownership,
       search,
     });
   }
@@ -152,7 +178,80 @@ export class CmsController {
     return this.cms.publishQuestion(this.token(auth), id);
   }
 
+  @Post('questions/:id/archive')
+  archiveQuestion(
+    @Headers('authorization') auth: string,
+    @Param('id') id: string,
+  ) {
+    return this.cms.archiveQuestion(this.token(auth), id);
+  }
+
+  @Post('questions/:id/new-version')
+  createQuestionVersion(
+    @Headers('authorization') auth: string,
+    @Param('id') id: string,
+  ) {
+    return this.cms.createQuestionVersion(this.token(auth), id);
+  }
+
   // Syllabus management
+
+  @Get('syllabus/topic-index')
+  getTopicIndex(@Headers('authorization') auth: string) {
+    return this.cms.getTopicIndex(this.token(auth));
+  }
+
+  @Post('syllabus/exams')
+  createExam(
+    @Headers('authorization') auth: string,
+    @Body() body: { name: string; code: string; description?: string },
+  ) {
+    return this.cms.createExam(this.token(auth), body);
+  }
+
+  @Patch('syllabus/exams/:id')
+  updateExam(
+    @Headers('authorization') auth: string,
+    @Param('id') id: string,
+    @Body() body: { name?: string; code?: string; description?: string; is_active?: boolean },
+  ) {
+    return this.cms.updateExam(this.token(auth), id, body);
+  }
+
+  @Post('syllabus/curricula')
+  createCurriculum(
+    @Headers('authorization') auth: string,
+    @Body() body: { exam_id: string; name: string; description?: string },
+  ) {
+    return this.cms.createCurriculum(this.token(auth), body);
+  }
+
+  @Patch('syllabus/curricula/:id')
+  updateCurriculum(
+    @Headers('authorization') auth: string,
+    @Param('id') id: string,
+    @Body() body: { name?: string; description?: string; is_active?: boolean },
+  ) {
+    return this.cms.updateCurriculum(this.token(auth), id, body);
+  }
+
+  @Post('syllabus/curricula/:id/grades')
+  assignCurriculumGrade(
+    @Headers('authorization') auth: string,
+    @Param('id') id: string,
+    @Body() body: { grade_id: string; sequence?: number },
+  ) {
+    return this.cms.assignCurriculumGrade(this.token(auth), id, body);
+  }
+
+  @Delete('syllabus/curricula/:id/grades/:gradeId')
+  removeCurriculumGrade(
+    @Headers('authorization') auth: string,
+    @Param('id') id: string,
+    @Param('gradeId') gradeId: string,
+  ) {
+    return this.cms.removeCurriculumGrade(this.token(auth), id, gradeId);
+  }
 
   @Post('syllabus/subjects')
   createSubjectMapping(
@@ -167,6 +266,23 @@ export class CmsController {
     },
   ) {
     return this.cms.createSubjectMapping(this.token(auth), body);
+  }
+
+  @Patch('syllabus/subjects/:mappingId')
+  updateSubjectMapping(
+    @Headers('authorization') auth: string,
+    @Param('mappingId') mappingId: string,
+    @Body() body: { name?: string; code?: string; sequence?: number; is_active?: boolean },
+  ) {
+    return this.cms.updateSubjectMapping(this.token(auth), mappingId, body);
+  }
+
+  @Delete('syllabus/subjects/:mappingId')
+  deleteSubjectMapping(
+    @Headers('authorization') auth: string,
+    @Param('mappingId') mappingId: string,
+  ) {
+    return this.cms.deleteSubjectMapping(this.token(auth), mappingId);
   }
 
   @Post('syllabus/chapters')
@@ -221,5 +337,29 @@ export class CmsController {
     },
   ) {
     return this.cms.updateTopic(this.token(auth), id, body);
+  }
+
+  @Post('syllabus/bulk-import')
+  bulkImportSyllabus(
+    @Headers('authorization') auth: string,
+    @Body()
+    body: {
+      rows: Array<{
+        exam_name?: string;
+        exam_code?: string;
+        curriculum_name?: string;
+        grade_name?: string;
+        grade_code?: string;
+        subject_name: string;
+        subject_code?: string;
+        chapter_name: string;
+        chapter_description?: string;
+        topic_name: string;
+        topic_description?: string;
+        sequence?: number;
+      }>;
+    },
+  ) {
+    return this.cms.bulkImportSyllabus(this.token(auth), body?.rows);
   }
 }

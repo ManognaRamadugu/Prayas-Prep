@@ -49,7 +49,7 @@ function downloadTemplate() {
   const data = [
     ["Name", "Roll Number", "Email (Optional)", "Class", "Section"],
     ["Aarav Sharma", "PP2026001", "aarav@example.com", "Class 10", "A"],
-    ["Ananya Reddy", "PP2026002", "Class 10", "A"],
+    ["Ananya Reddy", "PP2026002", "", "Class 10", "A"],
   ];
 
   const worksheet = XLSX.utils.aoa_to_sheet(data);

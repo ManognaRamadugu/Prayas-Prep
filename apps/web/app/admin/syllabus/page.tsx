@@ -1,8 +1,7 @@
-
 "use client";
 
 import { useEffect, useState } from "react";
-import { createClient } from "@/lib/supabase/client";
+import * as XLSX from "xlsx";
 import {
   BookOpen,
   Plus,
@@ -11,26 +10,43 @@ import {
   Layers,
   ListTree,
   Loader2,
+  ArrowUp,
+  ArrowDown,
+  Trash2,
+  Power,
+  X,
+  Upload,
+  Download,
+  FileText,
+  CheckCircle2,
 } from "lucide-react";
-
-const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001";
+import { apiFetch } from "@/lib/api";
+import {
+  downloadDocxTemplate,
+  parseSyllabusUploadFile,
+} from "@/lib/document-parser";
 
 type Exam = {
   id: string;
   name: string;
   code: string;
+  description?: string | null;
+  is_active: boolean;
 };
 
 type Curriculum = {
   id: string;
   name: string;
   exam_id: string;
+  description?: string | null;
+  is_active: boolean;
 };
 
 type Grade = {
   id: string;
   name: string;
   code: string;
+  sequence: number;
 };
 
 type Subject = {
@@ -40,6 +56,7 @@ type Subject = {
   code: string;
   grade_id: string | null;
   is_legacy_mapping?: boolean;
+  sequence: number;
 };
 
 type Chapter = {
@@ -63,6 +80,7 @@ type Topic = {
 export default function SyllabusPage() {
   const [exams, setExams] = useState<Exam[]>([]);
   const [curricula, setCurricula] = useState<Curriculum[]>([]);
+  const [allGrades, setAllGrades] = useState<Grade[]>([]);
   const [grades, setGrades] = useState<Grade[]>([]);
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [chapters, setChapters] = useState<Chapter[]>([]);
@@ -74,6 +92,14 @@ export default function SyllabusPage() {
   const [subjectId, setSubjectId] = useState("");
   const [chapterId, setChapterId] = useState("");
 
+  // Creation inputs
+  const [showNewExam, setShowNewExam] = useState(false);
+  const [newExamName, setNewExamName] = useState("");
+  const [newExamCode, setNewExamCode] = useState("");
+  const [showNewCurriculum, setShowNewCurriculum] = useState(false);
+  const [newCurriculumName, setNewCurriculumName] = useState("");
+  const [assignGradeId, setAssignGradeId] = useState("");
+
   const [subjectName, setSubjectName] = useState("");
   const [subjectCode, setSubjectCode] = useState("");
   const [chapterName, setChapterName] = useState("");
@@ -81,48 +107,51 @@ export default function SyllabusPage() {
   const [topicName, setTopicName] = useState("");
   const [topicDescription, setTopicDescription] = useState("");
 
+  // Edit modal
+  const [editing, setEditing] = useState<{
+    kind: "chapters" | "topics" | "subjects";
+    id: string;
+    name: string;
+    description: string;
+    code?: string;
+  } | null>(null);
+
+  // Bulk syllabus upload state
+  const [showBulkUpload, setShowBulkUpload] = useState(false);
+  const [bulkFileName, setBulkFileName] = useState("");
+  const [bulkRows, setBulkRows] = useState<
+    Array<{
+      exam_name: string;
+      exam_code: string;
+      curriculum_name: string;
+      grade_name: string;
+      subject_name: string;
+      subject_code: string;
+      chapter_name: string;
+      chapter_description: string;
+      topic_name: string;
+      topic_description: string;
+      sequence?: number;
+    }>
+  >([]);
+  const [bulkParsing, setBulkParsing] = useState(false);
+  const [bulkImporting, setBulkImporting] = useState(false);
+
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
 
-  async function api(path: string, options: RequestInit = {}) {
-    const supabase = createClient();
-    const { data } = await supabase.auth.getSession();
-    const token = data.session?.access_token;
-
-    if (!token) {
-      throw new Error("Please sign in again.");
-    }
-
-    const response = await fetch(`${API}${path}`, {
-      ...options,
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-        ...options.headers,
-      },
-      cache: "no-store",
-    });
-
-    const result = await response.json().catch(() => ({}));
-
-    if (!response.ok) {
-      throw new Error(
-        result.message || result.error || "The request failed."
-      );
-    }
-
-    return result;
-  }
-
   async function loadExams() {
     setLoading(true);
     setError("");
-
     try {
-      const data = await api("/cms/exams");
-      setExams(Array.isArray(data) ? data : []);
+      const [examData, gradeData] = await Promise.all([
+        apiFetch<Exam[]>("/cms/exams"),
+        apiFetch<Grade[]>("/cms/grades"),
+      ]);
+      setExams(Array.isArray(examData) ? examData : []);
+      setAllGrades(Array.isArray(gradeData) ? gradeData : []);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to load exams.");
     } finally {
@@ -134,172 +163,201 @@ export default function SyllabusPage() {
     void loadExams();
   }, []);
 
-  // Load curricula when exam changes
+  async function refreshCurricula(targetExamId: string) {
+    if (!targetExamId) {
+      setCurricula([]);
+      return;
+    }
+    const data = await apiFetch<Curriculum[]>(
+      `/cms/curricula?examId=${encodeURIComponent(targetExamId)}`
+    );
+    setCurricula(Array.isArray(data) ? data : []);
+  }
+
+  async function refreshGrades(targetCurriculumId: string) {
+    if (!targetCurriculumId) {
+      setGrades([]);
+      return;
+    }
+    const data = await apiFetch<Grade[]>(
+      `/cms/grades?curriculumId=${encodeURIComponent(targetCurriculumId)}`
+    );
+    setGrades(Array.isArray(data) ? data : []);
+  }
+
+  async function refreshSubjects(targetCurrId: string, targetGradeId: string) {
+    if (!targetCurrId || !targetGradeId) {
+      setSubjects([]);
+      return;
+    }
+    const data = await apiFetch<Subject[]>(
+      `/cms/subjects?curriculumId=${encodeURIComponent(
+        targetCurrId
+      )}&gradeId=${encodeURIComponent(targetGradeId)}`
+    );
+    setSubjects(Array.isArray(data) ? data : []);
+  }
+
+  async function refreshChapters(
+    targetSubId: string,
+    targetCurrId: string,
+    targetGradeId: string
+  ) {
+    if (!targetSubId || !targetCurrId || !targetGradeId) {
+      setChapters([]);
+      return;
+    }
+    const data = await apiFetch<Chapter[]>(
+      `/cms/chapters?subjectId=${encodeURIComponent(
+        targetSubId
+      )}&curriculumId=${encodeURIComponent(
+        targetCurrId
+      )}&gradeId=${encodeURIComponent(targetGradeId)}&includeInactive=true`
+    );
+    setChapters(Array.isArray(data) ? data : []);
+  }
+
+  async function refreshTopics(targetChapterId: string) {
+    if (!targetChapterId) {
+      setTopics([]);
+      return;
+    }
+    const data = await apiFetch<Topic[]>(
+      `/cms/topics?chapterId=${encodeURIComponent(
+        targetChapterId
+      )}&includeInactive=true`
+    );
+    setTopics(Array.isArray(data) ? data : []);
+  }
+
   useEffect(() => {
     setCurriculumId("");
     setGradeId("");
     setSubjectId("");
     setChapterId("");
-    setCurricula([]);
     setGrades([]);
     setSubjects([]);
     setChapters([]);
     setTopics([]);
-
-    if (!examId) return;
-
-    let cancelled = false;
-
-    api(`/cms/curricula?examId=${encodeURIComponent(examId)}`)
-      .then((data) => {
-        if (!cancelled) {
-          setCurricula(Array.isArray(data) ? data : []);
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setError(err.message || "Unable to load curricula.");
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
+    void refreshCurricula(examId).catch((err) => setError(err.message));
   }, [examId]);
 
-  // Load grades when curriculum changes
   useEffect(() => {
     setGradeId("");
     setSubjectId("");
     setChapterId("");
-    setGrades([]);
     setSubjects([]);
     setChapters([]);
     setTopics([]);
-
-    if (!curriculumId) return;
-
-    let cancelled = false;
-
-    api(`/cms/grades?curriculumId=${encodeURIComponent(curriculumId)}`)
-      .then((data) => {
-        if (!cancelled) {
-          setGrades(Array.isArray(data) ? data : []);
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setError(err.message || "Unable to load grades.");
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
+    void refreshGrades(curriculumId).catch((err) => setError(err.message));
   }, [curriculumId]);
 
-  // Load subjects for selected grade.
-  // Backend must include both grade-specific and legacy mappings.
   useEffect(() => {
     setSubjectId("");
     setChapterId("");
-    setSubjects([]);
     setChapters([]);
     setTopics([]);
-
-    if (!curriculumId || !gradeId) return;
-
-    let cancelled = false;
-
-    api(
-      `/cms/subjects?curriculumId=${encodeURIComponent(
-        curriculumId
-      )}&gradeId=${encodeURIComponent(gradeId)}`
-    )
-      .then((data) => {
-        if (!cancelled) {
-          setSubjects(Array.isArray(data) ? data : []);
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setError(err.message || "Unable to load subjects.");
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
+    void refreshSubjects(curriculumId, gradeId).catch((err) =>
+      setError(err.message)
+    );
   }, [curriculumId, gradeId]);
 
-  // Load chapters for selected subject.
-  // Backend must include legacy mappings when filtering by grade.
   useEffect(() => {
     setChapterId("");
-    setChapters([]);
     setTopics([]);
-
-    if (!curriculumId || !gradeId || !subjectId) return;
-
-    let cancelled = false;
-
-    api(
-      `/cms/chapters?subjectId=${encodeURIComponent(
-        subjectId
-      )}&curriculumId=${encodeURIComponent(
-        curriculumId
-      )}&gradeId=${encodeURIComponent(gradeId)}`
-    )
-      .then((data) => {
-        if (!cancelled) {
-          setChapters(Array.isArray(data) ? data : []);
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setError(err.message || "Unable to load chapters.");
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
+    void refreshChapters(subjectId, curriculumId, gradeId).catch((err) =>
+      setError(err.message)
+    );
   }, [curriculumId, gradeId, subjectId]);
 
-  // Load topics for selected chapter
   useEffect(() => {
-    setTopics([]);
-
-    if (!chapterId) return;
-
-    let cancelled = false;
-
-    api(`/cms/topics?chapterId=${encodeURIComponent(chapterId)}`)
-      .then((data) => {
-        if (!cancelled) {
-          setTopics(Array.isArray(data) ? data : []);
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setError(err.message || "Unable to load topics.");
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
+    void refreshTopics(chapterId).catch((err) => setError(err.message));
   }, [chapterId]);
 
-  // Create subject
+  async function createExam(e: React.FormEvent) {
+    e.preventDefault();
+    setSaving(true);
+    setError("");
+    setMessage("");
+    try {
+      const created = await apiFetch<Exam>("/cms/syllabus/exams", {
+        method: "POST",
+        body: JSON.stringify({
+          name: newExamName.trim(),
+          code: newExamCode.trim().toUpperCase(),
+        }),
+      });
+      setNewExamName("");
+      setNewExamCode("");
+      setShowNewExam(false);
+      await loadExams();
+      setExamId(created.id);
+      setMessage("Exam created successfully.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to create exam.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function createCurriculum(e: React.FormEvent) {
+    e.preventDefault();
+    if (!examId) return;
+    setSaving(true);
+    setError("");
+    setMessage("");
+    try {
+      const created = await apiFetch<Curriculum>("/cms/syllabus/curricula", {
+        method: "POST",
+        body: JSON.stringify({
+          exam_id: examId,
+          name: newCurriculumName.trim(),
+        }),
+      });
+      setNewCurriculumName("");
+      setShowNewCurriculum(false);
+      await refreshCurricula(examId);
+      setCurriculumId(created.id);
+      setMessage("Curriculum created successfully.");
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Unable to create curriculum."
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleAssignGrade() {
+    if (!curriculumId || !assignGradeId) return;
+    setSaving(true);
+    setError("");
+    setMessage("");
+    try {
+      await apiFetch(`/cms/syllabus/curricula/${curriculumId}/grades`, {
+        method: "POST",
+        body: JSON.stringify({
+          grade_id: assignGradeId,
+          sequence: grades.length + 1,
+        }),
+      });
+      setAssignGradeId("");
+      await refreshGrades(curriculumId);
+      setMessage("Grade assigned to curriculum.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to assign grade.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function createSubject(e: React.FormEvent) {
     e.preventDefault();
     setSaving(true);
     setError("");
     setMessage("");
-
     try {
-      await api("/cms/syllabus/subjects", {
+      await apiFetch("/cms/syllabus/subjects", {
         method: "POST",
         body: JSON.stringify({
           exam_id: examId,
@@ -310,17 +368,9 @@ export default function SyllabusPage() {
           sequence: subjects.length + 1,
         }),
       });
-
       setSubjectName("");
       setSubjectCode("");
-
-      const data = await api(
-        `/cms/subjects?curriculumId=${encodeURIComponent(
-          curriculumId
-        )}&gradeId=${encodeURIComponent(gradeId)}`
-      );
-
-      setSubjects(Array.isArray(data) ? data : []);
+      await refreshSubjects(curriculumId, gradeId);
       setMessage("Subject added successfully.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to add subject.");
@@ -329,33 +379,19 @@ export default function SyllabusPage() {
     }
   }
 
-  // Create chapter
   async function createChapter(e: React.FormEvent) {
     e.preventDefault();
-
     const selectedSubject = subjects.find((s) => s.id === subjectId);
-
     if (!selectedSubject?.mapping_id) {
-      setError(
-        "The selected subject mapping was not found. Refresh and try again."
-      );
-      return;
-    }
-
-    // Do not add chapters to an unassigned legacy mapping.
-    if (selectedSubject.is_legacy_mapping) {
-      setError(
-        "This is an existing legacy subject mapping. You can view its chapters, but assign the subject to a grade before adding new chapters."
-      );
+      setError("The selected subject mapping was not found.");
       return;
     }
 
     setSaving(true);
     setError("");
     setMessage("");
-
     try {
-      await api("/cms/syllabus/chapters", {
+      await apiFetch("/cms/syllabus/chapters", {
         method: "POST",
         body: JSON.stringify({
           curriculum_subject_id: selectedSubject.mapping_id,
@@ -364,19 +400,9 @@ export default function SyllabusPage() {
           sequence: chapters.length + 1,
         }),
       });
-
       setChapterName("");
       setChapterDescription("");
-
-      const data = await api(
-        `/cms/chapters?subjectId=${encodeURIComponent(
-          subjectId
-        )}&curriculumId=${encodeURIComponent(
-          curriculumId
-        )}&gradeId=${encodeURIComponent(gradeId)}`
-      );
-
-      setChapters(Array.isArray(data) ? data : []);
+      await refreshChapters(subjectId, curriculumId, gradeId);
       setMessage("Chapter created successfully.");
     } catch (err) {
       setError(
@@ -387,15 +413,13 @@ export default function SyllabusPage() {
     }
   }
 
-  // Create topic
   async function createTopic(e: React.FormEvent) {
     e.preventDefault();
     setSaving(true);
     setError("");
     setMessage("");
-
     try {
-      await api("/cms/syllabus/topics", {
+      await apiFetch("/cms/syllabus/topics", {
         method: "POST",
         body: JSON.stringify({
           chapter_id: chapterId,
@@ -404,15 +428,9 @@ export default function SyllabusPage() {
           sequence: topics.length + 1,
         }),
       });
-
       setTopicName("");
       setTopicDescription("");
-
-      const data = await api(
-        `/cms/topics?chapterId=${encodeURIComponent(chapterId)}`
-      );
-
-      setTopics(Array.isArray(data) ? data : []);
+      await refreshTopics(chapterId);
       setMessage("Topic created successfully.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to create topic.");
@@ -421,70 +439,311 @@ export default function SyllabusPage() {
     }
   }
 
-  // Edit chapter or topic
-  async function editItem(
-    type: "chapters" | "topics",
-    item: Chapter | Topic
-  ) {
-    const name = window.prompt("Enter the updated name:", item.name);
-
-    if (name === null || !name.trim()) return;
-
-    const description = window.prompt(
-      "Enter the updated description:",
-      item.description || ""
-    );
-
-    if (description === null) return;
-
+  async function saveEditedItem(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editing || !editing.name.trim()) return;
+    setSaving(true);
     setError("");
     setMessage("");
-
     try {
-      await api(`/cms/syllabus/${type}/${item.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({
-          name: name.trim(),
-          description: description.trim(),
-        }),
-      });
-
-      if (type === "chapters") {
-        const data = await api(
-          `/cms/chapters?subjectId=${encodeURIComponent(
-            subjectId
-          )}&curriculumId=${encodeURIComponent(
-            curriculumId
-          )}&gradeId=${encodeURIComponent(gradeId)}`
-        );
-
-        setChapters(Array.isArray(data) ? data : []);
+      if (editing.kind === "subjects") {
+        await apiFetch(`/cms/syllabus/subjects/${editing.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            name: editing.name.trim(),
+            code: editing.code?.trim().toUpperCase(),
+          }),
+        });
+        await refreshSubjects(curriculumId, gradeId);
       } else {
-        const data = await api(
-          `/cms/topics?chapterId=${encodeURIComponent(chapterId)}`
-        );
-
-        setTopics(Array.isArray(data) ? data : []);
+        await apiFetch(`/cms/syllabus/${editing.kind}/${editing.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            name: editing.name.trim(),
+            description: editing.description.trim(),
+          }),
+        });
+        if (editing.kind === "chapters") {
+          await refreshChapters(subjectId, curriculumId, gradeId);
+        } else {
+          await refreshTopics(chapterId);
+        }
       }
+      setEditing(null);
+      setMessage("Updated successfully.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to update item.");
+    } finally {
+      setSaving(false);
+    }
+  }
 
+  async function toggleActive(type: "chapters" | "topics", item: Chapter | Topic) {
+    setError("");
+    setMessage("");
+    try {
+      await apiFetch(`/cms/syllabus/${type}/${item.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ is_active: !item.is_active }),
+      });
+      if (type === "chapters") {
+        await refreshChapters(subjectId, curriculumId, gradeId);
+      } else {
+        await refreshTopics(chapterId);
+      }
       setMessage(
-        `${type === "chapters" ? "Chapter" : "Topic"} updated.`
+        `${type === "chapters" ? "Chapter" : "Topic"} ${
+          item.is_active ? "deactivated" : "activated"
+        }.`
       );
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Unable to update item."
+      setError(err instanceof Error ? err.message : "Unable to update status.");
+    }
+  }
+
+  async function reorderItem(
+    type: "chapters" | "topics",
+    list: Array<Chapter | Topic>,
+    index: number,
+    direction: -1 | 1
+  ) {
+    const swapIndex = index + direction;
+    if (swapIndex < 0 || swapIndex >= list.length) return;
+    const current = list[index];
+    const neighbor = list[swapIndex];
+    setError("");
+    try {
+      await Promise.all([
+        apiFetch(`/cms/syllabus/${type}/${current.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ sequence: neighbor.sequence }),
+        }),
+        apiFetch(`/cms/syllabus/${type}/${neighbor.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ sequence: current.sequence }),
+        }),
+      ]);
+      if (type === "chapters") {
+        await refreshChapters(subjectId, curriculumId, gradeId);
+      } else {
+        await refreshTopics(chapterId);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to reorder.");
+    }
+  }
+
+  async function removeSubjectMapping(mappingId: string) {
+    if (!window.confirm("Remove this subject mapping from the selected grade?")) {
+      return;
+    }
+    setError("");
+    setMessage("");
+    try {
+      await apiFetch(`/cms/syllabus/subjects/${mappingId}`, {
+        method: "DELETE",
+      });
+      if (subjects.find((s) => s.mapping_id === mappingId)?.id === subjectId) {
+        setSubjectId("");
+      }
+      await refreshSubjects(curriculumId, gradeId);
+      setMessage("Subject mapping removed.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to remove mapping.");
+    }
+  }
+
+  function downloadSyllabusExcelTemplate() {
+    const sample = [
+      {
+        exam_name: "JEE Main & Advanced",
+        exam_code: "JEE",
+        curriculum_name: "JEE Main 2026",
+        grade_name: "Class 11",
+        subject_name: "Physics",
+        subject_code: "PHY",
+        chapter_name: "Laws of Motion",
+        chapter_description: "Newtonian mechanics and free body diagrams",
+        topic_name: "Newton's Second Law",
+        topic_description: "F = dp/dt and applications",
+        sequence: 1,
+      },
+      {
+        exam_name: "JEE Main & Advanced",
+        exam_code: "JEE",
+        curriculum_name: "JEE Main 2026",
+        grade_name: "Class 11, Class 12",
+        subject_name: "Physics",
+        subject_code: "PHY",
+        chapter_name: "Ray Optics & Wave Optics",
+        chapter_description: "Geometrical and physical optics",
+        topic_name: "Snell's Law & Total Internal Reflection",
+        topic_description: "Refraction across plane and curved surfaces",
+        sequence: 1,
+      },
+    ];
+    const ws = XLSX.utils.json_to_sheet(sample);
+    ws["!cols"] = Array(11).fill({ wch: 22 });
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Syllabus");
+    XLSX.writeFile(wb, "Prayas_Prep_Syllabus_Template.xlsx");
+  }
+
+  function downloadSyllabusDocxTemplate() {
+    downloadDocxTemplate(
+      "Prayas_Prep_Syllabus_Template.docx",
+      "Prayas Prep - Bulk Syllabus Upload Template",
+      [
+        "Fill in syllabus rows below. You may put multiple comma-separated grades in grade_name (e.g., Class 11, Class 12) to map topics across grades automatically.",
+      ],
+      [
+        "exam_code",
+        "exam_name",
+        "curriculum_name",
+        "grade_name",
+        "subject_name",
+        "subject_code",
+        "chapter_name",
+        "topic_name",
+        "topic_description",
+      ],
+      [
+        [
+          "JEE",
+          "JEE Main",
+          "JEE Main 2026",
+          "Class 11",
+          "Physics",
+          "PHY",
+          "Kinematics",
+          "Motion in 1D & Projectile Motion",
+          "Equations of motion under uniform acceleration",
+        ],
+        [
+          "FOUNDATION",
+          "IIT Foundation",
+          "IIT Foundation 2026",
+          "Class 8, Class 9, Class 10",
+          "Mathematics",
+          "MATH",
+          "Quadratic Equations",
+          "Nature of Roots & Discriminant",
+          "Real and complex root conditions",
+        ],
+      ]
+    );
+  }
+
+  async function handleBulkSyllabusFile(file?: File) {
+    if (!file) return;
+    setError("");
+    setMessage("");
+    setBulkFileName(file.name);
+    setBulkRows([]);
+    setBulkParsing(true);
+    try {
+      const { rows } = await parseSyllabusUploadFile(file);
+      if (!rows.length) {
+        throw new Error("The uploaded file contains no syllabus rows.");
+      }
+
+      const activeExam = exams.find((ex) => ex.id === examId);
+      const activeCurr = curricula.find((c) => c.id === curriculumId);
+      const activeGrade = grades.find((g) => g.id === gradeId);
+
+      const mapped = rows.map((r) => ({
+        exam_name: String(r.exam_name || r.exam || activeExam?.name || "").trim(),
+        exam_code: String(r.exam_code || activeExam?.code || "").trim(),
+        curriculum_name: String(
+          r.curriculum_name || r.curriculum || activeCurr?.name || ""
+        ).trim(),
+        grade_name: String(
+          r.grade_name || r.grades || r.grade || activeGrade?.name || ""
+        ).trim(),
+        subject_name: String(r.subject_name || r.subject || "").trim(),
+        subject_code: String(r.subject_code || "").trim(),
+        chapter_name: String(r.chapter_name || r.chapter || "").trim(),
+        chapter_description: String(r.chapter_description || "").trim(),
+        topic_name: String(r.topic_name || r.topic || "").trim(),
+        topic_description: String(r.topic_description || "").trim(),
+        sequence: r.sequence ? Number(r.sequence) : undefined,
+      }));
+
+      const missing = mapped.findIndex(
+        (m) =>
+          (!m.exam_name && !m.exam_code) ||
+          !m.grade_name ||
+          !m.subject_name ||
+          !m.chapter_name ||
+          !m.topic_name
       );
+      if (missing !== -1) {
+        throw new Error(
+          `Row ${missing + 2} is missing required fields (exam, grade, subject, chapter, or topic). Select defaults above or fill the columns.`
+        );
+      }
+
+      setBulkRows(mapped);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to read syllabus file.");
+    } finally {
+      setBulkParsing(false);
+    }
+  }
+
+  async function importBulkSyllabus() {
+    if (!bulkRows.length) return;
+    setBulkImporting(true);
+    setError("");
+    setMessage("");
+    try {
+      const res = await apiFetch<{
+        processed: number;
+        created: {
+          exams: number;
+          curricula: number;
+          subjects: number;
+          chapters: number;
+          topics: number;
+        };
+        skippedExistingTopics: number;
+      }>("/cms/syllabus/bulk-import", {
+        method: "POST",
+        body: JSON.stringify({ rows: bulkRows }),
+      });
+
+      setMessage(
+        `Bulk syllabus import complete: ${res.created.topics} topics, ${res.created.chapters} chapters, ${res.created.subjects} subjects added (${res.skippedExistingTopics} existing topics skipped).`
+      );
+      setBulkRows([]);
+      setBulkFileName("");
+      setShowBulkUpload(false);
+      await loadExams();
+      if (examId) await refreshCurricula(examId);
+      if (curriculumId) await refreshGrades(curriculumId);
+      if (curriculumId && gradeId) await refreshSubjects(curriculumId, gradeId);
+      if (subjectId && curriculumId && gradeId) {
+        await refreshChapters(subjectId, curriculumId, gradeId);
+      }
+      if (chapterId) await refreshTopics(chapterId);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Bulk syllabus import failed."
+      );
+    } finally {
+      setBulkImporting(false);
     }
   }
 
   const selectClass =
     "mt-2 w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:bg-slate-100";
-
   const inputClass =
     "mt-2 w-full rounded-xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100";
 
   const selectedSubject = subjects.find((s) => s.id === subjectId);
-  const isLegacySubject = Boolean(selectedSubject?.is_legacy_mapping);
+  const unassignedGrades = allGrades.filter(
+    (g) => !grades.some((assigned) => assigned.id === g.id)
+  );
 
   return (
     <div className="mx-auto max-w-7xl space-y-7">
@@ -493,52 +752,242 @@ export default function SyllabusPage() {
           <p className="text-sm font-semibold text-blue-700">
             SUPER ADMIN / LEARNING
           </p>
-
           <h1 className="mt-1 text-3xl font-bold text-slate-900">
             Syllabus Management
           </h1>
-
           <p className="mt-2 text-sm text-slate-500">
-            Organize exams, grades, subjects, chapters and topics.
+            Create and organize exams, curricula, grades, subjects, chapters,
+            and topics.
           </p>
         </div>
 
-        <button
-          onClick={() => void loadExams()}
-          disabled={loading}
-          className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm font-semibold hover:bg-slate-100 disabled:opacity-50"
-        >
-          <RefreshCw size={16} />
-          Refresh
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => setShowBulkUpload((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#101d40] px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-900"
+          >
+            <Upload size={16} /> Bulk Syllabus Upload
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowNewExam((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-white px-4 py-2.5 text-sm font-semibold text-blue-700 hover:bg-blue-50"
+          >
+            <Plus size={16} /> New Exam
+          </button>
+          <button
+            type="button"
+            onClick={() => void loadExams()}
+            disabled={loading}
+            className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold hover:bg-slate-100 disabled:opacity-50"
+          >
+            <RefreshCw size={16} />
+            Refresh
+          </button>
+        </div>
       </div>
+
+      {showBulkUpload && (
+        <section className="rounded-2xl border border-blue-200 bg-white p-6 shadow-sm space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-bold text-slate-900">
+                Bulk Syllabus Import (Excel, CSV, Word .docx, JSON)
+              </h2>
+              <p className="mt-1 text-sm text-slate-500">
+                Upload full exam/grade/subject/chapter/topic trees at once. Supports
+                comma-separated grades (e.g. <code>Class 11, Class 12</code>) in{" "}
+                <code>grade_name</code>.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowBulkUpload(false)}
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+            >
+              <X size={18} />
+            </button>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={downloadSyllabusExcelTemplate}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50/50 px-3.5 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-100"
+            >
+              <Download size={14} /> Excel Template (.xlsx)
+            </button>
+            <button
+              type="button"
+              onClick={downloadSyllabusDocxTemplate}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/50 px-3.5 py-2 text-xs font-semibold text-indigo-800 hover:bg-indigo-100"
+            >
+              <FileText size={14} /> Word Template (.docx)
+            </button>
+          </div>
+
+          <label className="flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50 px-6 py-8 text-center hover:border-blue-400 hover:bg-blue-50/40">
+            {bulkParsing ? (
+              <Loader2 size={28} className="animate-spin text-blue-600" />
+            ) : (
+              <Upload size={28} className="text-blue-600" />
+            )}
+            <span className="mt-2 text-sm font-semibold text-slate-800">
+              {bulkFileName || "Choose syllabus .xlsx, .xls, .csv, .docx, or .json"}
+            </span>
+            <input
+              type="file"
+              accept=".xlsx,.xls,.csv,.docx,.doc,.txt,.json"
+              className="hidden"
+              disabled={bulkParsing}
+              onChange={(e) => {
+                void handleBulkSyllabusFile(e.target.files?.[0]);
+                e.currentTarget.value = "";
+              }}
+            />
+          </label>
+
+          {bulkRows.length > 0 && (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <p className="inline-flex items-center gap-1.5 text-sm font-semibold text-emerald-700">
+                  <CheckCircle2 size={16} />
+                  {bulkRows.length} syllabus rows ready to import
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void importBulkSyllabus()}
+                  disabled={bulkImporting}
+                  className="inline-flex items-center gap-2 rounded-xl bg-blue-700 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
+                >
+                  {bulkImporting ? (
+                    <Loader2 size={16} className="animate-spin" />
+                  ) : (
+                    <Upload size={16} />
+                  )}
+                  {bulkImporting ? "Importing..." : `Import ${bulkRows.length} Rows`}
+                </button>
+              </div>
+
+              <div className="max-h-64 overflow-auto rounded-xl border border-slate-200">
+                <table className="w-full min-w-[700px] text-left text-xs">
+                  <thead className="sticky top-0 bg-slate-50 uppercase text-slate-500">
+                    <tr>
+                      <th className="px-3 py-2">Exam</th>
+                      <th className="px-3 py-2">Grades</th>
+                      <th className="px-3 py-2">Subject</th>
+                      <th className="px-3 py-2">Chapter</th>
+                      <th className="px-3 py-2">Topic</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {bulkRows.slice(0, 50).map((r, idx) => (
+                      <tr key={idx}>
+                        <td className="px-3 py-2 font-semibold">
+                          {r.exam_code || r.exam_name}
+                        </td>
+                        <td className="px-3 py-2">{r.grade_name}</td>
+                        <td className="px-3 py-2">{r.subject_name}</td>
+                        <td className="px-3 py-2">{r.chapter_name}</td>
+                        <td className="px-3 py-2">{r.topic_name}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
 
       {error && (
         <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
           {error}
         </div>
       )}
-
       {message && (
         <div className="rounded-xl border border-green-200 bg-green-50 p-4 text-sm text-green-700">
           {message}
         </div>
       )}
 
+      {showNewExam && (
+        <section className="rounded-2xl border border-blue-200 bg-white p-6 shadow-sm">
+          <h2 className="font-bold text-slate-900">Create Exam</h2>
+          <form onSubmit={createExam} className="mt-3 grid gap-3 sm:grid-cols-3">
+            <input
+              required
+              className={inputClass}
+              placeholder="Exam name (e.g. JEE Main)"
+              value={newExamName}
+              onChange={(e) => setNewExamName(e.target.value)}
+            />
+            <input
+              required
+              className={inputClass}
+              placeholder="Exam code (e.g. JEE)"
+              value={newExamCode}
+              onChange={(e) => setNewExamCode(e.target.value)}
+            />
+            <button
+              type="submit"
+              disabled={saving}
+              className="mt-2 rounded-xl bg-blue-700 px-5 py-3 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
+            >
+              Create Exam
+            </button>
+          </form>
+        </section>
+      )}
+
       {/* Select syllabus */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-        <div className="mb-5 flex items-center gap-3">
-          <div className="rounded-xl bg-blue-50 p-3 text-blue-700">
-            <BookOpen size={22} />
+      <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="rounded-xl bg-blue-50 p-3 text-blue-700">
+              <BookOpen size={22} />
+            </div>
+            <div>
+              <h2 className="font-bold text-slate-900">Select syllabus</h2>
+              <p className="text-sm text-slate-500">
+                Choose the exam, curriculum, and grade to manage its syllabus.
+              </p>
+            </div>
           </div>
 
-          <div>
-            <h2 className="font-bold text-slate-900">Select syllabus</h2>
-            <p className="text-sm text-slate-500">
-              Choose the exam, curriculum and grade to manage its syllabus.
-            </p>
-          </div>
+          {examId && (
+            <button
+              type="button"
+              onClick={() => setShowNewCurriculum((v) => !v)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <Plus size={14} /> Add Curriculum
+            </button>
+          )}
         </div>
+
+        {showNewCurriculum && examId && (
+          <form
+            onSubmit={createCurriculum}
+            className="flex flex-wrap gap-3 rounded-xl bg-slate-50 p-4"
+          >
+            <input
+              required
+              className="min-w-[220px] flex-1 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm"
+              placeholder="Curriculum name (e.g. JEE 2026)"
+              value={newCurriculumName}
+              onChange={(e) => setNewCurriculumName(e.target.value)}
+            />
+            <button
+              type="submit"
+              disabled={saving}
+              className="rounded-xl bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white"
+            >
+              Save Curriculum
+            </button>
+          </form>
+        )}
 
         <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-4">
           <label className="text-sm font-semibold text-slate-700">
@@ -551,7 +1000,7 @@ export default function SyllabusPage() {
               <option value="">Select exam</option>
               {exams.map((exam) => (
                 <option key={exam.id} value={exam.id}>
-                  {exam.name}
+                  {exam.name} ({exam.code})
                 </option>
               ))}
             </select>
@@ -611,28 +1060,53 @@ export default function SyllabusPage() {
             </select>
           </label>
         </div>
+
+        {curriculumId && unassignedGrades.length > 0 && (
+          <div className="flex flex-wrap items-center gap-3 border-t border-slate-100 pt-4 text-sm">
+            <span className="font-medium text-slate-600">
+              Assign another grade to this curriculum:
+            </span>
+            <select
+              value={assignGradeId}
+              onChange={(e) => setAssignGradeId(e.target.value)}
+              className="rounded-lg border border-slate-200 px-3 py-2 text-sm"
+            >
+              <option value="">Choose grade...</option>
+              {unassignedGrades.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={!assignGradeId || saving}
+              onClick={() => void handleAssignGrade()}
+              className="rounded-lg bg-slate-800 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50"
+            >
+              Assign Grade
+            </button>
+          </div>
+        )}
       </section>
 
-      {/* Add subject */}
+      {/* Add & manage subjects */}
       {gradeId && (
-        <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-          <div className="mb-5 flex items-center gap-3">
+        <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-5">
+          <div className="flex items-center gap-3">
             <div className="rounded-xl bg-indigo-50 p-3 text-indigo-700">
               <Plus size={22} />
             </div>
-
             <div>
-              <h2 className="font-bold text-slate-900">Add a subject</h2>
+              <h2 className="font-bold text-slate-900">Subjects for Grade</h2>
               <p className="text-sm text-slate-500">
-                Create a subject and map it to the selected grade.
+                Add a subject and map it to the selected grade, or edit
+                existing subjects.
               </p>
             </div>
           </div>
 
-          <form
-            onSubmit={createSubject}
-            className="grid gap-4 md:grid-cols-3"
-          >
+          <form onSubmit={createSubject} className="grid gap-4 md:grid-cols-3">
             <input
               className={inputClass}
               placeholder="Subject name (e.g. Physics)"
@@ -640,7 +1114,6 @@ export default function SyllabusPage() {
               onChange={(e) => setSubjectName(e.target.value)}
               required
             />
-
             <input
               className={inputClass}
               placeholder="Subject code (e.g. PHY)"
@@ -648,7 +1121,6 @@ export default function SyllabusPage() {
               onChange={(e) => setSubjectCode(e.target.value)}
               required
             />
-
             <button
               disabled={saving}
               className="mt-2 flex items-center justify-center gap-2 rounded-xl bg-[#172b45] px-5 py-3 text-sm font-semibold text-white hover:bg-blue-900 disabled:opacity-50"
@@ -657,6 +1129,42 @@ export default function SyllabusPage() {
               Add subject
             </button>
           </form>
+
+          {selectedSubject && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-50 p-4 text-sm">
+              <div>
+                <span className="font-semibold text-slate-800">
+                  Selected: {selectedSubject.name} ({selectedSubject.code})
+                </span>
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditing({
+                      kind: "subjects",
+                      id: selectedSubject.mapping_id,
+                      name: selectedSubject.name,
+                      description: "",
+                      code: selectedSubject.code,
+                    })
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold hover:bg-slate-100"
+                >
+                  <Pencil size={13} /> Edit Subject
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void removeSubjectMapping(selectedSubject.mapping_id)
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-600 hover:bg-red-100"
+                >
+                  <Trash2 size={13} /> Remove Mapping
+                </button>
+              </div>
+            </div>
+          )}
         </section>
       )}
 
@@ -669,22 +1177,13 @@ export default function SyllabusPage() {
               <div className="rounded-xl bg-blue-50 p-3 text-blue-700">
                 <Layers size={22} />
               </div>
-
               <div>
                 <h2 className="font-bold text-slate-900">Chapters</h2>
                 <p className="text-sm text-slate-500">
-                  View and manage chapters for the selected subject.
+                  Create, edit, reorder, or toggle chapters.
                 </p>
               </div>
             </div>
-
-            {isLegacySubject && (
-              <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
-                This is a legacy subject mapping with no assigned grade.
-                Existing chapters are visible, but you cannot add new chapters
-                until the mapping is assigned to a grade.
-              </div>
-            )}
 
             <form onSubmit={createChapter} className="space-y-3">
               <input
@@ -693,20 +1192,18 @@ export default function SyllabusPage() {
                 value={chapterName}
                 onChange={(e) => setChapterName(e.target.value)}
                 required
-                disabled={isLegacySubject}
+                disabled={saving}
               />
-
               <textarea
                 className={inputClass}
                 placeholder="Chapter description (optional)"
                 value={chapterDescription}
                 onChange={(e) => setChapterDescription(e.target.value)}
                 rows={2}
-                disabled={isLegacySubject}
+                disabled={saving}
               />
-
               <button
-                disabled={saving || isLegacySubject}
+                disabled={saving}
                 className="flex items-center gap-2 rounded-xl bg-blue-700 px-5 py-3 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
               >
                 <Plus size={17} />
@@ -720,25 +1217,33 @@ export default function SyllabusPage() {
                   No chapters found for this subject.
                 </p>
               ) : (
-                chapters.map((chapter) => (
+                chapters.map((chapter, index) => (
                   <div
                     key={chapter.id}
-                    className="flex items-center justify-between gap-3 rounded-xl border border-slate-100 p-4"
+                    className={`flex items-center justify-between gap-2 rounded-xl border p-4 ${
+                      chapter.is_active
+                        ? "border-slate-100 bg-white"
+                        : "border-slate-200 bg-slate-50 opacity-70"
+                    }`}
                   >
                     <button
+                      type="button"
                       className="min-w-0 flex-1 text-left"
                       onClick={() => setChapterId(chapter.id)}
                     >
                       <p className="font-semibold text-slate-800">
-                        {chapter.sequence}. {chapter.name}
+                        {chapter.sequence}. {chapter.name}{" "}
+                        {!chapter.is_active && (
+                          <span className="ml-1 rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold">
+                            INACTIVE
+                          </span>
+                        )}
                       </p>
-
                       {chapter.description && (
                         <p className="mt-1 text-xs text-slate-500">
                           {chapter.description}
                         </p>
                       )}
-
                       <p className="mt-1 text-xs text-blue-700">
                         {chapterId === chapter.id
                           ? "Selected"
@@ -746,13 +1251,53 @@ export default function SyllabusPage() {
                       </p>
                     </button>
 
-                    <button
-                      title="Edit chapter"
-                      onClick={() => void editItem("chapters", chapter)}
-                      className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-blue-700"
-                    >
-                      <Pencil size={17} />
-                    </button>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        title="Move up"
+                        disabled={index === 0}
+                        onClick={() =>
+                          void reorderItem("chapters", chapters, index, -1)
+                        }
+                        className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 disabled:opacity-30"
+                      >
+                        <ArrowUp size={15} />
+                      </button>
+                      <button
+                        type="button"
+                        title="Move down"
+                        disabled={index === chapters.length - 1}
+                        onClick={() =>
+                          void reorderItem("chapters", chapters, index, 1)
+                        }
+                        className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 disabled:opacity-30"
+                      >
+                        <ArrowDown size={15} />
+                      </button>
+                      <button
+                        type="button"
+                        title="Edit chapter"
+                        onClick={() =>
+                          setEditing({
+                            kind: "chapters",
+                            id: chapter.id,
+                            name: chapter.name,
+                            description: chapter.description || "",
+                          })
+                        }
+                        className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-blue-700"
+                      >
+                        <Pencil size={15} />
+                      </button>
+                      <button
+                        type="button"
+                        title={chapter.is_active ? "Deactivate" : "Activate"}
+                        onClick={() => void toggleActive("chapters", chapter)}
+                        className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+                      >
+                        <Power size={15} />
+                      </button>
+                    </div>
                   </div>
                 ))
               )}
@@ -765,11 +1310,10 @@ export default function SyllabusPage() {
               <div className="rounded-xl bg-purple-50 p-3 text-purple-700">
                 <ListTree size={22} />
               </div>
-
               <div>
                 <h2 className="font-bold text-slate-900">Topics</h2>
                 <p className="text-sm text-slate-500">
-                  Add topics under a selected chapter.
+                  Add, edit, reorder, or toggle topics under a chapter.
                 </p>
               </div>
             </div>
@@ -784,7 +1328,6 @@ export default function SyllabusPage() {
                     onChange={(e) => setTopicName(e.target.value)}
                     required
                   />
-
                   <textarea
                     className={inputClass}
                     placeholder="Topic description (optional)"
@@ -792,7 +1335,6 @@ export default function SyllabusPage() {
                     onChange={(e) => setTopicDescription(e.target.value)}
                     rows={2}
                   />
-
                   <button
                     disabled={saving}
                     className="flex items-center gap-2 rounded-xl bg-purple-700 px-5 py-3 text-sm font-semibold text-white hover:bg-purple-800 disabled:opacity-50"
@@ -808,16 +1350,24 @@ export default function SyllabusPage() {
                       No topics found in this chapter.
                     </p>
                   ) : (
-                    topics.map((topic) => (
+                    topics.map((topic, index) => (
                       <div
                         key={topic.id}
-                        className="flex items-center justify-between gap-3 rounded-xl border border-slate-100 p-4"
+                        className={`flex items-center justify-between gap-2 rounded-xl border p-4 ${
+                          topic.is_active
+                            ? "border-slate-100 bg-white"
+                            : "border-slate-200 bg-slate-50 opacity-70"
+                        }`}
                       >
-                        <div>
+                        <div className="min-w-0 flex-1">
                           <p className="font-semibold text-slate-800">
-                            {topic.sequence}. {topic.name}
+                            {topic.sequence}. {topic.name}{" "}
+                            {!topic.is_active && (
+                              <span className="ml-1 rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold">
+                                INACTIVE
+                              </span>
+                            )}
                           </p>
-
                           {topic.description && (
                             <p className="mt-1 text-xs text-slate-500">
                               {topic.description}
@@ -825,13 +1375,53 @@ export default function SyllabusPage() {
                           )}
                         </div>
 
-                        <button
-                          title="Edit topic"
-                          onClick={() => void editItem("topics", topic)}
-                          className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-purple-700"
-                        >
-                          <Pencil size={17} />
-                        </button>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            title="Move up"
+                            disabled={index === 0}
+                            onClick={() =>
+                              void reorderItem("topics", topics, index, -1)
+                            }
+                            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 disabled:opacity-30"
+                          >
+                            <ArrowUp size={15} />
+                          </button>
+                          <button
+                            type="button"
+                            title="Move down"
+                            disabled={index === topics.length - 1}
+                            onClick={() =>
+                              void reorderItem("topics", topics, index, 1)
+                            }
+                            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 disabled:opacity-30"
+                          >
+                            <ArrowDown size={15} />
+                          </button>
+                          <button
+                            type="button"
+                            title="Edit topic"
+                            onClick={() =>
+                              setEditing({
+                                kind: "topics",
+                                id: topic.id,
+                                name: topic.name,
+                                description: topic.description || "",
+                              })
+                            }
+                            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-purple-700"
+                          >
+                            <Pencil size={15} />
+                          </button>
+                          <button
+                            type="button"
+                            title={topic.is_active ? "Deactivate" : "Activate"}
+                            onClick={() => void toggleActive("topics", topic)}
+                            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+                          >
+                            <Power size={15} />
+                          </button>
+                        </div>
                       </div>
                     ))
                   )}
@@ -853,14 +1443,93 @@ export default function SyllabusPage() {
           ) : (
             <BookOpen className="mx-auto text-slate-400" size={36} />
           )}
-
           <h3 className="mt-4 font-semibold text-slate-800">
             Select an exam, curriculum and grade
           </h3>
-
           <p className="mt-2 text-sm text-slate-500">
             Your syllabus management workspace will appear here.
           </p>
+        </div>
+      )}
+
+      {/* Edit Modal */}
+      {editing && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="text-lg font-bold text-slate-900">
+                Edit{" "}
+                {editing.kind === "subjects"
+                  ? "Subject"
+                  : editing.kind === "chapters"
+                    ? "Chapter"
+                    : "Topic"}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditing(null)}
+                className="rounded-lg p-1.5 hover:bg-slate-100"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <form onSubmit={saveEditedItem} className="space-y-4">
+              <label className="block text-xs font-semibold uppercase text-slate-600">
+                Name *
+                <input
+                  required
+                  className={inputClass}
+                  value={editing.name ?? ""}
+                  onChange={(e) =>
+                    setEditing({ ...editing, name: e.target.value })
+                  }
+                />
+              </label>
+
+              {editing.kind === "subjects" ? (
+                <label className="block text-xs font-semibold uppercase text-slate-600">
+                  Code *
+                  <input
+                    required
+                    className={inputClass}
+                    value={editing.code ?? ""}
+                    onChange={(e) =>
+                      setEditing({ ...editing, code: e.target.value })
+                    }
+                  />
+                </label>
+              ) : (
+                <label className="block text-xs font-semibold uppercase text-slate-600">
+                  Description
+                  <textarea
+                    rows={3}
+                    className={inputClass}
+                    value={editing.description ?? ""}
+                    onChange={(e) =>
+                      setEditing({ ...editing, description: e.target.value })
+                    }
+                  />
+                </label>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditing(null)}
+                  className="rounded-xl border px-4 py-2 text-sm font-semibold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="rounded-xl bg-blue-700 px-4 py-2 text-sm font-semibold text-white"
+                >
+                  {saving ? "Saving..." : "Save"}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
     </div>
