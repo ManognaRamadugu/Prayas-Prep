@@ -40,22 +40,63 @@ export default function StudentOnboardingPage() {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    void apiFetch<StudentProfileResponse>("/student/profile")
-      .then((res) => {
+    const params = new URLSearchParams(window.location.search);
+    const qExam = params.get("exam")?.trim().toUpperCase();
+    const qGradeId = params.get("gradeId")?.trim();
+    const qDemo = params.get("demo") === "1";
+
+    async function load() {
+      try {
+        await apiFetch("/student/ensure-b2c-role", { method: "POST" }).catch(
+          () => null
+        );
+        const res = await apiFetch<StudentProfileResponse>("/student/profile");
         setData(res);
+
+        // If arriving from email confirmation after the public demo test, auto-apply selection
+        if (
+          qExam &&
+          qGradeId &&
+          !res.profile.onboarding_completed &&
+          res.allowedExams.some((e) => e.code.toUpperCase() === qExam) &&
+          res.grades.some((g) => g.id === qGradeId)
+        ) {
+          await apiFetch("/student/onboarding", {
+            method: "PATCH",
+            body: JSON.stringify({
+              preparation_path: qExam,
+              grade_id: qGradeId,
+              demoCompleted: qDemo,
+            }),
+          });
+          router.replace("/dashboard");
+          return;
+        }
+
         if (res.profile.preparation_path) {
           setSelectedExam(res.profile.preparation_path);
+        } else if (
+          qExam &&
+          res.allowedExams.some((e) => e.code.toUpperCase() === qExam)
+        ) {
+          setSelectedExam(qExam);
         } else if (res.allowedExams.length === 1) {
           setSelectedExam(res.allowedExams[0].code);
         }
+
         if (res.profile.grade_id) {
           setSelectedGradeId(res.profile.grade_id);
+        } else if (qGradeId && res.grades.some((g) => g.id === qGradeId)) {
+          setSelectedGradeId(qGradeId);
         }
-      })
-      .catch((err) =>
-        setError(err instanceof Error ? err.message : "Unable to load profile.")
-      )
-      .finally(() => setLoading(false));
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Unable to load profile.");
+      } finally {
+        setLoading(false);
+      }
+    }
+
+    void load();
   }, []);
 
   const availableGrades = useMemo(() => {

@@ -32,6 +32,10 @@ export class PracticeAttemptsController {
       autoMix?: boolean;
       difficulty?: string;
       limit?: number;
+      pyqOnly?: boolean;
+      pyqYear?: number;
+      pyqExam?: string;
+      pyqPaper?: string;
     },
   ) {
     return this.practice.start(this.token(auth), body);

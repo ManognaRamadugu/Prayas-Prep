@@ -158,6 +158,11 @@ export default function RootLayout() {
         />
 
         <Stack.Screen
+          name="pyq"
+          options={{ headerShown: false }}
+        />
+
+        <Stack.Screen
           name="tests"
           options={{ headerShown: false }}
         />
@@ -179,6 +184,16 @@ export default function RootLayout() {
 
         <Stack.Screen
           name="history-review"
+          options={{ headerShown: false }}
+        />
+
+        <Stack.Screen
+          name="profile"
+          options={{ headerShown: false }}
+        />
+
+        <Stack.Screen
+          name="notifications"
           options={{ headerShown: false }}
         />
       </Stack>

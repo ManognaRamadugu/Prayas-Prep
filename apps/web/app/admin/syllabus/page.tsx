@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
 import {
   BookOpen,
@@ -19,12 +19,17 @@ import {
   Download,
   FileText,
   CheckCircle2,
+  Search,
+  ChevronDown,
+  ChevronRight,
+  FolderCheck,
 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import {
   downloadDocxTemplate,
   parseSyllabusUploadFile,
 } from "@/lib/document-parser";
+import { writeWatermarkedWorkbook } from "@/lib/export-watermark";
 
 type Exam = {
   id: string;
@@ -75,6 +80,33 @@ type Topic = {
   description?: string;
   sequence: number;
   is_active: boolean;
+};
+
+type OverviewChapter = {
+  chapter_id: string;
+  chapter_name: string;
+  chapter_sequence: number;
+  chapter_is_active: boolean;
+  curriculum_subject_id: string;
+  subject_id: string;
+  subject_name: string;
+  subject_code: string;
+  grade_id: string | null;
+  grade_name: string;
+  grade_sequence: number;
+  curriculum_id: string;
+  curriculum_name: string;
+  exam_id: string;
+  exam_name: string;
+  exam_code: string;
+  topic_count: number;
+  active_topic_count: number;
+  topics: Array<{
+    id: string;
+    name: string;
+    sequence: number;
+    is_active: boolean;
+  }>;
 };
 
 export default function SyllabusPage() {
@@ -142,6 +174,68 @@ export default function SyllabusPage() {
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
 
+  // Existing chapters overview explorer
+  const [overviewChapters, setOverviewChapters] = useState<OverviewChapter[]>([]);
+  const [overviewSearch, setOverviewSearch] = useState("");
+  const [overviewExamFilter, setOverviewExamFilter] = useState("");
+  const [overviewGradeFilter, setOverviewGradeFilter] = useState("");
+  const [overviewSubjectFilter, setOverviewSubjectFilter] = useState("");
+  const [expandedChapterIds, setExpandedChapterIds] = useState<Record<string, boolean>>({});
+  const [showOverviewSection, setShowOverviewSection] = useState(true);
+  const skipCascadeRef = useRef(false);
+
+  async function refreshOverview() {
+    try {
+      const ov = await apiFetch<{
+        totalChapters: number;
+        totalTopics: number;
+        chapters: OverviewChapter[];
+      }>("/cms/syllabus/overview");
+      setOverviewChapters(Array.isArray(ov?.chapters) ? ov.chapters : []);
+    } catch {
+      // Fallback to topic-index if running against older API build before restart
+      try {
+        const indexRows = await apiFetch<any[]>("/cms/syllabus/topic-index");
+        const chMap = new Map<string, OverviewChapter>();
+        for (const r of indexRows ?? []) {
+          const existing: OverviewChapter = chMap.get(r.chapter_id) ?? {
+            chapter_id: r.chapter_id,
+            chapter_name: r.chapter_name,
+            chapter_sequence: 1,
+            chapter_is_active: true,
+            curriculum_subject_id: "",
+            subject_id: r.subject_id,
+            subject_name: r.subject_name,
+            subject_code: r.subject_code,
+            grade_id: r.grade_id,
+            grade_name: r.grade_name,
+            grade_sequence: r.grade_sequence ?? 0,
+            curriculum_id: r.curriculum_id,
+            curriculum_name: r.curriculum_name,
+            exam_id: r.exam_id,
+            exam_name: r.exam_name,
+            exam_code: r.exam_code,
+            topic_count: 0,
+            active_topic_count: 0,
+            topics: [],
+          };
+          existing.topics.push({
+            id: r.topic_id,
+            name: r.topic_name,
+            sequence: existing.topics.length + 1,
+            is_active: true,
+          });
+          existing.topic_count = existing.topics.length;
+          existing.active_topic_count = existing.topics.length;
+          chMap.set(r.chapter_id, existing);
+        }
+        setOverviewChapters(Array.from(chMap.values()));
+      } catch {
+        // Ignore overview load error so main workspace stays usable
+      }
+    }
+  }
+
   async function loadExams() {
     setLoading(true);
     setError("");
@@ -152,6 +246,7 @@ export default function SyllabusPage() {
       ]);
       setExams(Array.isArray(examData) ? examData : []);
       setAllGrades(Array.isArray(gradeData) ? gradeData : []);
+      await refreshOverview();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to load exams.");
     } finally {
@@ -231,6 +326,7 @@ export default function SyllabusPage() {
   }
 
   useEffect(() => {
+    if (skipCascadeRef.current) return;
     setCurriculumId("");
     setGradeId("");
     setSubjectId("");
@@ -243,6 +339,7 @@ export default function SyllabusPage() {
   }, [examId]);
 
   useEffect(() => {
+    if (skipCascadeRef.current) return;
     setGradeId("");
     setSubjectId("");
     setChapterId("");
@@ -253,6 +350,7 @@ export default function SyllabusPage() {
   }, [curriculumId]);
 
   useEffect(() => {
+    if (skipCascadeRef.current) return;
     setSubjectId("");
     setChapterId("");
     setChapters([]);
@@ -263,6 +361,7 @@ export default function SyllabusPage() {
   }, [curriculumId, gradeId]);
 
   useEffect(() => {
+    if (skipCascadeRef.current) return;
     setChapterId("");
     setTopics([]);
     void refreshChapters(subjectId, curriculumId, gradeId).catch((err) =>
@@ -271,8 +370,65 @@ export default function SyllabusPage() {
   }, [curriculumId, gradeId, subjectId]);
 
   useEffect(() => {
+    if (skipCascadeRef.current) return;
     void refreshTopics(chapterId).catch((err) => setError(err.message));
   }, [chapterId]);
+
+  async function jumpToChapter(item: OverviewChapter) {
+    setError("");
+    try {
+      const targetGradeId = item.grade_id ?? "";
+      const [currs, grds, subs, chaps, tops] = await Promise.all([
+        apiFetch<Curriculum[]>(
+          `/cms/curricula?examId=${encodeURIComponent(item.exam_id)}`
+        ),
+        apiFetch<Grade[]>(
+          `/cms/grades?curriculumId=${encodeURIComponent(item.curriculum_id)}`
+        ),
+        targetGradeId
+          ? apiFetch<Subject[]>(
+              `/cms/subjects?curriculumId=${encodeURIComponent(
+                item.curriculum_id
+              )}&gradeId=${encodeURIComponent(targetGradeId)}`
+            )
+          : Promise.resolve([]),
+        targetGradeId
+          ? apiFetch<Chapter[]>(
+              `/cms/chapters?subjectId=${encodeURIComponent(
+                item.subject_id
+              )}&curriculumId=${encodeURIComponent(
+                item.curriculum_id
+              )}&gradeId=${encodeURIComponent(targetGradeId)}&includeInactive=true`
+            )
+          : Promise.resolve([]),
+        apiFetch<Topic[]>(
+          `/cms/topics?chapterId=${encodeURIComponent(
+            item.chapter_id
+          )}&includeInactive=true`
+        ),
+      ]);
+
+      skipCascadeRef.current = true;
+      setCurricula(Array.isArray(currs) ? currs : []);
+      setGrades(Array.isArray(grds) ? grds : []);
+      setSubjects(Array.isArray(subs) ? subs : []);
+      setChapters(Array.isArray(chaps) ? chaps : []);
+      setTopics(Array.isArray(tops) ? tops : []);
+      setExamId(item.exam_id);
+      setCurriculumId(item.curriculum_id);
+      setGradeId(targetGradeId);
+      setSubjectId(item.subject_id);
+      setChapterId(item.chapter_id);
+      setTimeout(() => {
+        skipCascadeRef.current = false;
+      }, 0);
+    } catch (err) {
+      skipCascadeRef.current = false;
+      setError(
+        err instanceof Error ? err.message : "Unable to open selected chapter."
+      );
+    }
+  }
 
   async function createExam(e: React.FormEvent) {
     e.preventDefault();
@@ -403,6 +559,7 @@ export default function SyllabusPage() {
       setChapterName("");
       setChapterDescription("");
       await refreshChapters(subjectId, curriculumId, gradeId);
+      void refreshOverview();
       setMessage("Chapter created successfully.");
     } catch (err) {
       setError(
@@ -431,6 +588,7 @@ export default function SyllabusPage() {
       setTopicName("");
       setTopicDescription("");
       await refreshTopics(chapterId);
+      void refreshOverview();
       setMessage("Topic created successfully.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to create topic.");
@@ -470,6 +628,7 @@ export default function SyllabusPage() {
         }
       }
       setEditing(null);
+      void refreshOverview();
       setMessage("Updated successfully.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to update item.");
@@ -491,6 +650,7 @@ export default function SyllabusPage() {
       } else {
         await refreshTopics(chapterId);
       }
+      void refreshOverview();
       setMessage(
         `${type === "chapters" ? "Chapter" : "Topic"} ${
           item.is_active ? "deactivated" : "activated"
@@ -528,6 +688,7 @@ export default function SyllabusPage() {
       } else {
         await refreshTopics(chapterId);
       }
+      void refreshOverview();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to reorder.");
     }
@@ -586,7 +747,10 @@ export default function SyllabusPage() {
     ws["!cols"] = Array(11).fill({ wch: 22 });
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Syllabus");
-    XLSX.writeFile(wb, "Prayas_Prep_Syllabus_Template.xlsx");
+    writeWatermarkedWorkbook(wb, "Prayas_Prep_Syllabus_Template.xlsx", {
+      documentTitle: "Prayas Prep Syllabus Upload Template",
+      isTemplate: true,
+    });
   }
 
   function downloadSyllabusDocxTemplate() {
@@ -697,23 +861,46 @@ export default function SyllabusPage() {
     setError("");
     setMessage("");
     try {
-      const res = await apiFetch<{
-        processed: number;
-        created: {
-          exams: number;
-          curricula: number;
-          subjects: number;
-          chapters: number;
-          topics: number;
-        };
-        skippedExistingTopics: number;
-      }>("/cms/syllabus/bulk-import", {
-        method: "POST",
-        body: JSON.stringify({ rows: bulkRows }),
-      });
+      const BATCH_SIZE = 500;
+      let totalTopics = 0;
+      let totalChapters = 0;
+      let totalSubjects = 0;
+      let totalSkipped = 0;
+      const totalBatches = Math.ceil(bulkRows.length / BATCH_SIZE);
+
+      for (let i = 0; i < bulkRows.length; i += BATCH_SIZE) {
+        const batch = bulkRows.slice(i, i + BATCH_SIZE);
+        const batchNum = Math.floor(i / BATCH_SIZE) + 1;
+        if (totalBatches > 1) {
+          setMessage(`Importing batch ${batchNum} of ${totalBatches}...`);
+        }
+
+        const res = await apiFetch<{
+          processed?: number;
+          createdTopics?: number;
+          createdChapters?: number;
+          createdSubjects?: number;
+          skippedExistingTopics?: number;
+          created?: {
+            exams?: number;
+            curricula?: number;
+            subjects?: number;
+            chapters?: number;
+            topics?: number;
+          };
+        }>("/cms/syllabus/bulk-import", {
+          method: "POST",
+          body: JSON.stringify({ rows: batch }),
+        });
+
+        totalTopics += res.createdTopics ?? res.created?.topics ?? 0;
+        totalChapters += res.createdChapters ?? res.created?.chapters ?? 0;
+        totalSubjects += res.createdSubjects ?? res.created?.subjects ?? 0;
+        totalSkipped += res.skippedExistingTopics ?? 0;
+      }
 
       setMessage(
-        `Bulk syllabus import complete: ${res.created.topics} topics, ${res.created.chapters} chapters, ${res.created.subjects} subjects added (${res.skippedExistingTopics} existing topics skipped).`
+        `Bulk syllabus import complete: ${totalTopics} topics, ${totalChapters} chapters, ${totalSubjects} subjects added (${totalSkipped} existing topics skipped).`
       );
       setBulkRows([]);
       setBulkFileName("");
@@ -734,6 +921,133 @@ export default function SyllabusPage() {
       setBulkImporting(false);
     }
   }
+
+  const existingChapterTopicLookup = useMemo(() => {
+    const chKeys = new Set<string>();
+    const topKeys = new Set<string>();
+    const norm = (v: string) => v.trim().toLowerCase();
+
+    for (const ch of overviewChapters) {
+      const eCode = norm(ch.exam_code);
+      const eName = norm(ch.exam_name);
+      const gName = norm(ch.grade_name);
+      const gShort = gName.replace(/^(?:class|grade)\s+/i, "");
+      const sName = norm(ch.subject_name);
+      const sCode = norm(ch.subject_code);
+      const chName = norm(ch.chapter_name);
+
+      for (const ex of [eCode, eName]) {
+        for (const gr of [gName, gShort]) {
+          for (const sub of [sName, sCode]) {
+            chKeys.add(`${ex}::${gr}::${sub}::${chName}`);
+            for (const t of ch.topics) {
+              topKeys.add(`${ex}::${gr}::${sub}::${chName}::${norm(t.name)}`);
+            }
+          }
+        }
+      }
+    }
+    return { chKeys, topKeys };
+  }, [overviewChapters]);
+
+  const bulkStatusStats = useMemo(() => {
+    let existingChaptersCount = 0;
+    let existingTopicsCount = 0;
+    const norm = (v?: string) => String(v ?? "").trim().toLowerCase();
+
+    const rowStatuses = bulkRows.map((r) => {
+      const examCandidates = [norm(r.exam_code), norm(r.exam_name)].filter(Boolean);
+      const subCandidates = [norm(r.subject_name), norm(r.subject_code)].filter(Boolean);
+      const chName = norm(r.chapter_name);
+      const topName = norm(r.topic_name);
+      const gradesList = String(r.grade_name ?? "")
+        .split(/[,;|]/)
+        .map((s) => norm(s).replace(/^(?:class|grade)\s+/i, ""))
+        .filter(Boolean);
+
+      let hasExistingTopic = false;
+      let hasExistingChapter = false;
+
+      for (const ex of examCandidates) {
+        for (const gr of gradesList) {
+          for (const sub of subCandidates) {
+            if (existingChapterTopicLookup.topKeys.has(`${ex}::${gr}::${sub}::${chName}::${topName}`)) {
+              hasExistingTopic = true;
+            }
+            if (existingChapterTopicLookup.chKeys.has(`${ex}::${gr}::${sub}::${chName}`)) {
+              hasExistingChapter = true;
+            }
+          }
+        }
+      }
+
+      if (hasExistingTopic) existingTopicsCount += 1;
+      else if (hasExistingChapter) existingChaptersCount += 1;
+
+      return hasExistingTopic
+        ? ("EXISTS" as const)
+        : hasExistingChapter
+        ? ("CHAPTER_EXISTS" as const)
+        : ("NEW" as const);
+    });
+
+    return {
+      rowStatuses,
+      existingTopicsCount,
+      existingChaptersCount,
+      newRowsCount: bulkRows.length - existingTopicsCount,
+    };
+  }, [bulkRows, existingChapterTopicLookup]);
+
+  const overviewFilterOptions = useMemo(() => {
+    const examsSet = Array.from(
+      new Set(overviewChapters.map((c) => `${c.exam_name} (${c.exam_code})`))
+    ).sort();
+    const gradesSet = Array.from(
+      new Set(overviewChapters.map((c) => c.grade_name))
+    );
+    const subjectsSet = Array.from(
+      new Set(overviewChapters.map((c) => c.subject_name))
+    ).sort();
+    return { examsSet, gradesSet, subjectsSet };
+  }, [overviewChapters]);
+
+  const filteredOverviewChapters = useMemo(() => {
+    const q = overviewSearch.trim().toLowerCase();
+    return overviewChapters.filter((ch) => {
+      if (
+        overviewExamFilter &&
+        `${ch.exam_name} (${ch.exam_code})` !== overviewExamFilter
+      ) {
+        return false;
+      }
+      if (overviewGradeFilter && ch.grade_name !== overviewGradeFilter) {
+        return false;
+      }
+      if (overviewSubjectFilter && ch.subject_name !== overviewSubjectFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        ch.chapter_name.toLowerCase().includes(q) ||
+        ch.subject_name.toLowerCase().includes(q) ||
+        ch.curriculum_name.toLowerCase().includes(q) ||
+        ch.exam_name.toLowerCase().includes(q) ||
+        ch.topics.some((t) => t.name.toLowerCase().includes(q))
+      );
+    });
+  }, [
+    overviewChapters,
+    overviewSearch,
+    overviewExamFilter,
+    overviewGradeFilter,
+    overviewSubjectFilter,
+  ]);
+
+  const totalTopicsCount = useMemo(
+    () => overviewChapters.reduce((sum, ch) => sum + ch.topic_count, 0),
+    [overviewChapters]
+  );
 
   const selectClass =
     "mt-2 w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:bg-slate-100";
@@ -850,11 +1164,21 @@ export default function SyllabusPage() {
 
           {bulkRows.length > 0 && (
             <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <p className="inline-flex items-center gap-1.5 text-sm font-semibold text-emerald-700">
-                  <CheckCircle2 size={16} />
-                  {bulkRows.length} syllabus rows ready to import
-                </p>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="inline-flex items-center gap-1.5 text-sm font-semibold text-emerald-700">
+                    <CheckCircle2 size={16} />
+                    {bulkRows.length} syllabus rows ready
+                  </p>
+                  <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-semibold text-blue-700">
+                    New topics: {bulkStatusStats.newRowsCount}
+                  </span>
+                  {bulkStatusStats.existingTopicsCount > 0 && (
+                    <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-600">
+                      Already uploaded (will skip): {bulkStatusStats.existingTopicsCount}
+                    </span>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={() => void importBulkSyllabus()}
@@ -871,7 +1195,7 @@ export default function SyllabusPage() {
               </div>
 
               <div className="max-h-64 overflow-auto rounded-xl border border-slate-200">
-                <table className="w-full min-w-[700px] text-left text-xs">
+                <table className="w-full min-w-[780px] text-left text-xs">
                   <thead className="sticky top-0 bg-slate-50 uppercase text-slate-500">
                     <tr>
                       <th className="px-3 py-2">Exam</th>
@@ -879,20 +1203,39 @@ export default function SyllabusPage() {
                       <th className="px-3 py-2">Subject</th>
                       <th className="px-3 py-2">Chapter</th>
                       <th className="px-3 py-2">Topic</th>
+                      <th className="px-3 py-2">Status</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {bulkRows.slice(0, 50).map((r, idx) => (
-                      <tr key={idx}>
-                        <td className="px-3 py-2 font-semibold">
-                          {r.exam_code || r.exam_name}
-                        </td>
-                        <td className="px-3 py-2">{r.grade_name}</td>
-                        <td className="px-3 py-2">{r.subject_name}</td>
-                        <td className="px-3 py-2">{r.chapter_name}</td>
-                        <td className="px-3 py-2">{r.topic_name}</td>
-                      </tr>
-                    ))}
+                    {bulkRows.slice(0, 50).map((r, idx) => {
+                      const status = bulkStatusStats.rowStatuses[idx];
+                      return (
+                        <tr key={idx}>
+                          <td className="px-3 py-2 font-semibold">
+                            {r.exam_code || r.exam_name}
+                          </td>
+                          <td className="px-3 py-2">{r.grade_name}</td>
+                          <td className="px-3 py-2">{r.subject_name}</td>
+                          <td className="px-3 py-2">{r.chapter_name}</td>
+                          <td className="px-3 py-2">{r.topic_name}</td>
+                          <td className="px-3 py-2">
+                            {status === "EXISTS" ? (
+                              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">
+                                Already Uploaded
+                              </span>
+                            ) : status === "CHAPTER_EXISTS" ? (
+                              <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-700">
+                                Chapter Exists · New Topic
+                              </span>
+                            ) : (
+                              <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                                New
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -940,6 +1283,221 @@ export default function SyllabusPage() {
           </form>
         </section>
       )}
+
+      {/* Existing Uploaded Chapters & Syllabus Explorer */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="rounded-xl bg-emerald-50 p-3 text-emerald-700">
+              <FolderCheck size={22} />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-bold text-slate-900">
+                  Existing Uploaded Chapters
+                </h2>
+                <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-bold text-blue-700">
+                  {overviewChapters.length} Chapters
+                </span>
+                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-slate-700">
+                  {totalTopicsCount} Topics
+                </span>
+              </div>
+              <p className="text-sm text-slate-500">
+                Review already uploaded chapters across exams and grades to avoid duplicates or find missing topics.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowOverviewSection((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            {showOverviewSection ? (
+              <>
+                <ChevronDown size={14} /> Hide List
+              </>
+            ) : (
+              <>
+                <ChevronRight size={14} /> Show Existing Chapters
+              </>
+            )}
+          </button>
+        </div>
+
+        {showOverviewSection && (
+          <>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="relative">
+                <Search
+                  size={15}
+                  className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
+                />
+                <input
+                  value={overviewSearch}
+                  onChange={(e) => setOverviewSearch(e.target.value)}
+                  placeholder="Search chapter, topic, subject..."
+                  className="w-full rounded-xl border border-slate-200 py-2.5 pl-9 pr-3 text-sm outline-none focus:border-blue-500"
+                />
+              </div>
+
+              <select
+                value={overviewExamFilter}
+                onChange={(e) => setOverviewExamFilter(e.target.value)}
+                className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-blue-500"
+              >
+                <option value="">All Exams</option>
+                {overviewFilterOptions.examsSet.map((ex) => (
+                  <option key={ex} value={ex}>
+                    {ex}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={overviewGradeFilter}
+                onChange={(e) => setOverviewGradeFilter(e.target.value)}
+                className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-blue-500"
+              >
+                <option value="">All Grades</option>
+                {overviewFilterOptions.gradesSet.map((gr) => (
+                  <option key={gr} value={gr}>
+                    {gr}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={overviewSubjectFilter}
+                onChange={(e) => setOverviewSubjectFilter(e.target.value)}
+                className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-blue-500"
+              >
+                <option value="">All Subjects</option>
+                {overviewFilterOptions.subjectsSet.map((sub) => (
+                  <option key={sub} value={sub}>
+                    {sub}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {filteredOverviewChapters.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-6 text-center text-sm text-slate-500">
+                No existing chapters match your current filters.
+              </div>
+            ) : (
+              <div className="max-h-96 overflow-auto rounded-xl border border-slate-200">
+                <table className="w-full min-w-[820px] text-left text-xs">
+                  <thead className="sticky top-0 z-10 bg-slate-50 uppercase text-slate-500">
+                    <tr>
+                      <th className="px-4 py-3">Exam</th>
+                      <th className="px-4 py-3">Grade / Curriculum</th>
+                      <th className="px-4 py-3">Subject</th>
+                      <th className="px-4 py-3">Chapter</th>
+                      <th className="px-4 py-3">Topics</th>
+                      <th className="px-4 py-3 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 bg-white">
+                    {filteredOverviewChapters.slice(0, 200).map((ch) => {
+                      const isExpanded = Boolean(expandedChapterIds[ch.chapter_id]);
+                      return (
+                        <tr
+                          key={ch.chapter_id}
+                          className={`align-top hover:bg-slate-50/80 ${
+                            chapterId === ch.chapter_id ? "bg-blue-50/40" : ""
+                          }`}
+                        >
+                          <td className="px-4 py-3 font-semibold text-slate-800">
+                            {ch.exam_name}
+                            <span className="ml-1 text-[10px] font-bold text-slate-400">
+                              ({ch.exam_code})
+                            </span>
+                          </td>
+                          <td className="px-4 py-3">
+                            <span className="font-semibold text-slate-800">
+                              {ch.grade_name}
+                            </span>
+                            <p className="text-[11px] text-slate-500">
+                              {ch.curriculum_name}
+                            </p>
+                          </td>
+                          <td className="px-4 py-3 font-semibold text-blue-700">
+                            {ch.subject_name}
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="flex items-center gap-2">
+                              <span className="font-bold text-slate-900">
+                                {ch.chapter_name}
+                              </span>
+                              {!ch.chapter_is_active && (
+                                <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-600">
+                                  Inactive
+                                </span>
+                              )}
+                            </div>
+                            {isExpanded && ch.topics.length > 0 && (
+                              <div className="mt-2 flex flex-wrap gap-1.5">
+                                {ch.topics.map((t) => (
+                                  <span
+                                    key={t.id}
+                                    className={`rounded-md border px-2 py-0.5 text-[11px] ${
+                                      t.is_active
+                                        ? "border-slate-200 bg-slate-50 text-slate-700"
+                                        : "border-slate-200 bg-slate-100 text-slate-400 line-through"
+                                    }`}
+                                  >
+                                    {t.name}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-4 py-3">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedChapterIds((prev) => ({
+                                  ...prev,
+                                  [ch.chapter_id]: !prev[ch.chapter_id],
+                                }))
+                              }
+                              className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-100"
+                            >
+                              {ch.topic_count} topic{ch.topic_count === 1 ? "" : "s"}
+                              {ch.topic_count > 0 &&
+                                (isExpanded ? (
+                                  <ChevronDown size={12} />
+                                ) : (
+                                  <ChevronRight size={12} />
+                                ))}
+                            </button>
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => void jumpToChapter(ch)}
+                              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-blue-300 hover:text-blue-700"
+                            >
+                              Open in Editor
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+                {filteredOverviewChapters.length > 200 && (
+                  <p className="border-t border-slate-100 bg-slate-50 px-4 py-2 text-center text-[11px] text-slate-500">
+                    Showing first 200 of {filteredOverviewChapters.length} matching chapters. Use filters above to narrow down.
+                  </p>
+                )}
+              </div>
+            )}
+          </>
+        )}
+      </section>
 
       {/* Select syllabus */}
       <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-5">

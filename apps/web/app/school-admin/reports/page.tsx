@@ -15,6 +15,10 @@ import {
   FileSpreadsheet,
 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
+import {
+  downloadWatermarkedCsv,
+  writeWatermarkedWorkbook,
+} from "@/lib/export-watermark";
 
 type StudentAttemptItem = {
   attemptId: string;
@@ -79,20 +83,7 @@ type SchoolReport = {
 };
 
 function downloadCsv(filename: string, rows: string[][]) {
-  const csv = rows
-    .map((line) =>
-      line.map((v) => `"${String(v ?? "").replace(/"/g, '""')}"`).join(",")
-    )
-    .join("\n");
-  const blob = new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
+  downloadWatermarkedCsv(filename, rows, "School Analytics Report");
 }
 
 export default function SchoolReportsPage() {
@@ -210,7 +201,10 @@ export default function SchoolReportsPage() {
     }
 
     const safeName = className.replace(/[^a-zA-Z0-9_-]+/g, "_");
-    XLSX.writeFile(wb, `Class_Report_${safeName}.xlsx`);
+    writeWatermarkedWorkbook(wb, `Class_Report_${safeName}.xlsx`, {
+      documentTitle: `Class Performance Report — ${className}`,
+      appendFooterToSheets: true,
+    });
   }
 
   function downloadClassCsv(className: string) {
@@ -292,7 +286,10 @@ export default function SchoolReportsPage() {
       /[^a-zA-Z0-9_-]+/g,
       "_"
     );
-    XLSX.writeFile(wb, `Student_Report_${safeRoll}.xlsx`);
+    writeWatermarkedWorkbook(wb, `Student_Report_${safeRoll}.xlsx`, {
+      documentTitle: `Student Performance Report — ${student.fullName}`,
+      appendFooterToSheets: true,
+    });
   }
 
   return (

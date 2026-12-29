@@ -16,6 +16,19 @@ export interface AuthContext {
   schoolId: string | null;
 }
 
+export interface StudentAccessState {
+  hasFullAccess: boolean;
+  accessType: 'SCHOOL' | 'DEV_FREE' | 'SUBSCRIBED' | 'DEMO_ONLY';
+  isSchoolStudent: boolean;
+  isFreeDevAccount: boolean;
+  subscriptionStatus: string;
+  planCode: string | null;
+  subscriptionEndsAt: string | null;
+  demoTestsUsed: number;
+  demoTestsLimit: number;
+  demoTestsRemaining: number;
+}
+
 @Injectable()
 export class SupabaseAdminService {
   readonly db: SupabaseClient;
@@ -117,6 +130,89 @@ export class SupabaseAdminService {
       email: authData.user.email ?? null,
       roles,
       schoolId,
+    };
+  }
+
+  async getStudentAccessState(userId: string): Promise<StudentAccessState> {
+    const { data: schoolRow } = await this.db
+      .from('school_students')
+      .select('id')
+      .eq('linked_user_id', userId)
+      .limit(1)
+      .maybeSingle();
+
+    if (schoolRow) {
+      return {
+        hasFullAccess: true,
+        accessType: 'SCHOOL',
+        isSchoolStudent: true,
+        isFreeDevAccount: false,
+        subscriptionStatus: 'SCHOOL_MANAGED',
+        planCode: null,
+        subscriptionEndsAt: null,
+        demoTestsUsed: 0,
+        demoTestsLimit: 0,
+        demoTestsRemaining: 0,
+      };
+    }
+
+    const { data: sp } = await this.db
+      .from('student_profiles')
+      .select(
+        'demo_tests_used, demo_tests_limit, is_free_dev_account, subscription_status, subscription_plan_code, subscription_ends_at',
+      )
+      .eq('user_id', userId)
+      .maybeSingle();
+
+    const demoTestsUsed = Number(sp?.demo_tests_used ?? 0);
+    const demoTestsLimit = Number(sp?.demo_tests_limit ?? 3);
+    const demoTestsRemaining = Math.max(0, demoTestsLimit - demoTestsUsed);
+    const isFreeDevAccount = Boolean(sp?.is_free_dev_account);
+    const status = sp?.subscription_status ?? 'DEMO_ONLY';
+    const endsAt = sp?.subscription_ends_at ?? null;
+
+    if (isFreeDevAccount) {
+      return {
+        hasFullAccess: true,
+        accessType: 'DEV_FREE',
+        isSchoolStudent: false,
+        isFreeDevAccount: true,
+        subscriptionStatus: 'ACTIVE',
+        planCode: 'DEV_FREE',
+        subscriptionEndsAt: null,
+        demoTestsUsed,
+        demoTestsLimit,
+        demoTestsRemaining,
+      };
+    }
+
+    const notExpired = !endsAt || new Date(endsAt).getTime() > Date.now();
+    if (status === 'ACTIVE' && notExpired) {
+      return {
+        hasFullAccess: true,
+        accessType: 'SUBSCRIBED',
+        isSchoolStudent: false,
+        isFreeDevAccount: false,
+        subscriptionStatus: 'ACTIVE',
+        planCode: sp?.subscription_plan_code ?? null,
+        subscriptionEndsAt: endsAt,
+        demoTestsUsed,
+        demoTestsLimit,
+        demoTestsRemaining,
+      };
+    }
+
+    return {
+      hasFullAccess: false,
+      accessType: 'DEMO_ONLY',
+      isSchoolStudent: false,
+      isFreeDevAccount: false,
+      subscriptionStatus: status === 'ACTIVE' && !notExpired ? 'EXPIRED' : status,
+      planCode: sp?.subscription_plan_code ?? null,
+      subscriptionEndsAt: endsAt,
+      demoTestsUsed,
+      demoTestsLimit,
+      demoTestsRemaining,
     };
   }
 }

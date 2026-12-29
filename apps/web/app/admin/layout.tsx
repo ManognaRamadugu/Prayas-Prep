@@ -1,7 +1,9 @@
 import Link from "next/link";
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import LogoutButton from "@/components/LogoutButton";
+import NotificationBell from "@/components/NotificationBell";
 import PortalSidebarNav from "@/components/PortalSidebarNav";
 
 export default async function AdminLayout({
@@ -31,6 +33,36 @@ export default async function AdminLayout({
 
   if (!roles?.some((r) => r.name === "SUPER_ADMIN")) redirect("/unauthorized");
 
+  const cookieStore = await cookies();
+  const secondFactorToken = cookieStore.get("pp_sa_2fa")?.value;
+  if (!secondFactorToken) {
+    redirect("/admin-verify");
+  }
+
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+
+  if (!session?.access_token) {
+    redirect("/login");
+  }
+
+  const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001";
+  const verifyRes = await fetch(
+    `${apiUrl}/account/super-admin-2fa/check-token?token=${encodeURIComponent(
+      secondFactorToken
+    )}`,
+    {
+      headers: { Authorization: `Bearer ${session.access_token}` },
+      cache: "no-store",
+    }
+  ).catch(() => null);
+
+  const verifyJson = await verifyRes?.json().catch(() => null);
+  if (!verifyRes?.ok || !verifyJson?.verified) {
+    redirect("/admin-verify");
+  }
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800">
       <header className="sticky top-0 z-40 flex h-[72px] items-center justify-between border-b border-white/10 bg-[#101d40]/95 px-6 text-white backdrop-blur">
@@ -43,6 +75,7 @@ export default async function AdminLayout({
           </span>
         </Link>
         <div className="flex items-center gap-3">
+          <NotificationBell />
           <span className="hidden rounded-full border border-blue-400/30 bg-blue-500/15 px-3 py-1 text-xs font-bold tracking-wider text-blue-200 sm:inline">
             SUPER ADMIN
           </span>
@@ -59,6 +92,10 @@ export default async function AdminLayout({
               { href: "/admin/subscriptions", label: "Subscriptions", icon: "subscriptions" },
               { href: "/admin/syllabus", label: "Syllabus Management", icon: "syllabus" },
               { href: "/admin/question-bank", label: "Master Question Bank", icon: "questions" },
+              { href: "/admin/pyqs", label: "PYQ Papers", icon: "pyq" },
+              { href: "/admin/tests", label: "Platform Tests", icon: "tests" },
+              { href: "/admin/rewards", label: "Rewards & Badges", icon: "rewards" },
+              { href: "/admin/notifications", label: "Notifications", icon: "notifications" },
               { href: "/admin/reports", label: "Platform Reports", icon: "reports" },
             ]}
             accountItems={[

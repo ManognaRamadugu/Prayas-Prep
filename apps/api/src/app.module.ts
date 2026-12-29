@@ -12,6 +12,8 @@ import { PlatformModule } from './platform/platform.module';
 import { SchoolPortalModule } from './school-portal/school-portal.module';
 import { StudentPortalModule } from './student-portal/student-portal.module';
 import { AccountModule } from './account/account.module';
+import { RewardsModule } from './rewards/rewards.module';
+import { NotificationsModule } from './notifications/notifications.module';
 
 @Module({
   imports: [
@@ -19,6 +21,7 @@ import { AccountModule } from './account/account.module';
       isGlobal: true,
     }),
     CommonModule,
+    NotificationsModule,
     StudentAccountsModule,
     CmsModule,
     PracticeAttemptsModule,
@@ -26,6 +29,7 @@ import { AccountModule } from './account/account.module';
     SchoolPortalModule,
     StudentPortalModule,
     AccountModule,
+    RewardsModule,
   ],
   controllers: [AppController],
   providers: [AppService],

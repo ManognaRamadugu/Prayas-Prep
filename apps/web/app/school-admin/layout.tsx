@@ -2,6 +2,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import LogoutButton from "@/components/LogoutButton";
+import NotificationBell from "@/components/NotificationBell";
 import PortalSidebarNav from "@/components/PortalSidebarNav";
 
 export default async function SchoolAdminLayout({
@@ -52,6 +53,7 @@ export default async function SchoolAdminLayout({
           </span>
         </Link>
         <div className="flex items-center gap-3">
+          <NotificationBell />
           <span className="hidden rounded-full border border-blue-300/30 bg-blue-500/20 px-3 py-1 text-xs font-bold tracking-wider text-blue-100 sm:inline">
             SCHOOL ADMIN
           </span>

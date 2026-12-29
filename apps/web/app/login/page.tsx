@@ -2,6 +2,7 @@
 "use client";
 
 import { FormEvent, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 
@@ -104,6 +105,11 @@ export default function LoginPage() {
         loginEmail = result.email;
       }
 
+      // Clear any previous Super Admin 2FA verification cookie on fresh sign-in
+      await fetch("/api/auth/super-admin-2fa", { method: "DELETE" }).catch(
+        () => {}
+      );
+
       // 3. Sign in through Supabase.
       const { data: authData, error: loginError } =
         await supabase.auth.signInWithPassword({
@@ -134,37 +140,62 @@ export default function LoginPage() {
         return;
       }
 
+      let roleNames: string[] = [];
+
       if (!assignments?.length) {
-        console.error("No role assignments found:", authData.user.id);
-        await supabase.auth.signOut();
-        setError(
-          "No role assigned to this account. Contact an administrator."
+        // Self-registered B2C student accounts may not have a user_roles row yet
+        // if signed up before applying the B2C trigger migration.
+        const token = authData.session?.access_token;
+        if (token) {
+          const apiUrl =
+            process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001";
+          const ensureRes = await fetch(`${apiUrl}/student/ensure-b2c-role`, {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${token}`,
+              "Content-Type": "application/json",
+            },
+          }).catch(() => null);
+
+          const ensureData = await ensureRes?.json().catch(() => null);
+          if (ensureRes?.ok && Array.isArray(ensureData?.roles)) {
+            roleNames = ensureData.roles;
+          }
+        }
+
+        if (!roleNames.length) {
+          console.error("No role assignments found:", authData.user.id);
+          await supabase.auth.signOut();
+          setError(
+            "No role assigned to this account. Contact an administrator."
+          );
+          return;
+        }
+      } else {
+        // 5. Get role names.
+        const roleIds = assignments.map(
+          (assignment) => assignment.role_id
         );
-        return;
+
+        const { data: roles, error: rolesError } = await supabase
+          .from("roles")
+          .select("name")
+          .in("id", roleIds);
+
+        if (rolesError || !roles?.length) {
+          await supabase.auth.signOut();
+          setError("Unable to verify your account role.");
+          return;
+        }
+        roleNames = roles.map((r) => r.name);
       }
 
-      // 5. Get role names.
-      const roleIds = assignments.map(
-        (assignment) => assignment.role_id
-      );
-
-      const { data: roles, error: rolesError } = await supabase
-        .from("roles")
-        .select("name")
-        .in("id", roleIds);
-
-      if (rolesError || !roles?.length) {
-        await supabase.auth.signOut();
-        setError("Unable to verify your account role.");
-        return;
-      }
-
-      // 6. Redirect according to role.
-      if (roles.some((role) => role.name === "SUPER_ADMIN")) {
-        router.replace("/admin");
-      } else if (roles.some((role) => role.name === "SCHOOL_ADMIN")) {
+      // 6. Redirect according to role (Super Admin must pass Step 2 verification).
+      if (roleNames.includes("SUPER_ADMIN")) {
+        router.replace("/admin-verify");
+      } else if (roleNames.includes("SCHOOL_ADMIN")) {
         router.replace("/school-admin");
-      } else if (roles.some((role) => role.name === "STUDENT")) {
+      } else if (roleNames.includes("STUDENT")) {
         router.replace("/dashboard");
       } else {
         await supabase.auth.signOut();
@@ -321,7 +352,22 @@ export default function LoginPage() {
               </button>
             </form>
 
-            <p className="mt-8 text-center text-xs leading-5 text-slate-400">
+            <div className="mt-6 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-5 text-xs">
+              <Link
+                href="/register"
+                className="font-semibold text-blue-700 hover:underline"
+              >
+                New learner? Create free account
+              </Link>
+              <Link
+                href="/student-activation"
+                className="font-semibold text-slate-600 hover:text-blue-700 hover:underline"
+              >
+                Activate School Code
+              </Link>
+            </div>
+
+            <p className="mt-6 text-center text-xs leading-5 text-slate-400">
               Prayas Prep · Learn, practise, and progress.
             </p>
           </div>

@@ -160,4 +160,117 @@ export class PlatformController {
       body,
     );
   }
+
+  @Get('b2c-students')
+  listB2cStudents(@Headers('authorization') auth?: string) {
+    return this.platform.listB2cStudents(this.supa.extractToken(auth));
+  }
+
+  @Get('tests')
+  listPlatformTests(@Headers('authorization') auth?: string) {
+    return this.platform.listPlatformTests(this.supa.extractToken(auth));
+  }
+
+  @Post('tests')
+  createPlatformTest(
+    @Headers('authorization') auth: string | undefined,
+    @Body()
+    body: {
+      curriculum_id: string;
+      name: string;
+      description?: string;
+      test_type: 'MOCK' | 'WEEKLY' | 'PRACTICE' | 'CHAPTER_TEST';
+      duration_minutes: number;
+      is_active?: boolean;
+      question_ids: string[];
+    },
+  ) {
+    return this.platform.createPlatformTest(this.supa.extractToken(auth), body);
+  }
+
+  @Get('tests/:id')
+  getPlatformTestDetail(
+    @Headers('authorization') auth: string | undefined,
+    @Param('id') id: string,
+  ) {
+    return this.platform.getPlatformTestDetail(this.supa.extractToken(auth), id);
+  }
+
+  @Patch('tests/:id')
+  updatePlatformTest(
+    @Headers('authorization') auth: string | undefined,
+    @Param('id') id: string,
+    @Body()
+    body: {
+      name?: string;
+      description?: string;
+      test_type?: 'MOCK' | 'WEEKLY' | 'PRACTICE' | 'CHAPTER_TEST';
+      duration_minutes?: number;
+      is_active?: boolean;
+      question_ids?: string[];
+    },
+  ) {
+    return this.platform.updatePlatformTest(
+      this.supa.extractToken(auth),
+      id,
+      body,
+    );
+  }
+
+  @Delete('tests/:id')
+  deletePlatformTest(
+    @Headers('authorization') auth: string | undefined,
+    @Param('id') id: string,
+  ) {
+    return this.platform.deletePlatformTest(this.supa.extractToken(auth), id);
+  }
+
+  @Get('individual-subscriptions')
+  listIndividualSubscriptions(@Headers('authorization') auth?: string) {
+    return this.platform.listIndividualSubscriptions(
+      this.supa.extractToken(auth),
+    );
+  }
+
+  @Patch('individual-subscriptions/:userId')
+  updateIndividualSubscription(
+    @Headers('authorization') auth: string | undefined,
+    @Param('userId') userId: string,
+    @Body()
+    body: {
+      is_free_dev_account?: boolean;
+      subscription_status?: 'DEMO_ONLY' | 'PENDING_PAYMENT' | 'ACTIVE' | 'EXPIRED';
+      plan_code?: string | null;
+      duration_days?: number;
+      demo_tests_used?: number;
+      demo_tests_limit?: number;
+    },
+  ) {
+    return this.platform.updateIndividualSubscription(
+      this.supa.extractToken(auth),
+      userId,
+      body,
+    );
+  }
+
+  @Patch('plans/:id')
+  updateIndividualPlan(
+    @Headers('authorization') auth: string | undefined,
+    @Param('id') id: string,
+    @Body()
+    body: {
+      name?: string;
+      description?: string;
+      duration_days?: number;
+      price_inr?: number | null;
+      badge_text?: string | null;
+      is_active?: boolean;
+    },
+  ) {
+    return this.platform.updateIndividualPlan(
+      this.supa.extractToken(auth),
+      id,
+      body,
+    );
+  }
 }

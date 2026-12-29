@@ -48,8 +48,8 @@ export default function StudentTestsPage() {
             Mock &amp; Assigned Tests
           </h1>
           <p className="mt-1 text-sm text-slate-500">
-            Take timed tests assigned by your school or platform and review
-            your results.
+            Take timed platform mock tests or tests assigned by your school and
+            review your results.
           </p>
         </div>
 
@@ -87,7 +87,9 @@ export default function StudentTestsPage() {
                       {test.test_type}
                     </span>
                     <span className="text-xs font-medium text-slate-500">
-                      {test.source === "SCHOOL" ? "School Assigned" : "Platform"}
+                      {test.source === "SCHOOL"
+                        ? "School Assigned"
+                        : "Platform Mock"}
                     </span>
                   </div>
                   <h2 className="mt-3 text-xl font-bold text-slate-900">

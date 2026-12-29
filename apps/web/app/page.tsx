@@ -27,6 +27,7 @@ import {
 
 const exams = [
   {
+    code: "JEE",
     name: "JEE Main",
     subtitle: "Engineering entrance preparation",
     subjects: "Physics · Chemistry · Mathematics",
@@ -35,6 +36,7 @@ const exams = [
     tag: "Engineering",
   },
   {
+    code: "NEET",
     name: "NEET UG",
     subtitle: "Medical entrance preparation",
     subjects: "Physics · Chemistry · Biology",
@@ -43,6 +45,7 @@ const exams = [
     tag: "Medical",
   },
   {
+    code: "EAMCET",
     name: "TS EAMCET",
     subtitle: "State-level entrance preparation",
     subjects: "Physics · Chemistry · Mathematics",
@@ -51,6 +54,7 @@ const exams = [
     tag: "State Entrance",
   },
   {
+    code: "FOUNDATION",
     name: "IIT Foundation",
     subtitle: "Build strong academic fundamentals",
     subjects: "Classes 6–12",
@@ -87,9 +91,9 @@ const features = [
   },
   {
     icon: Trophy,
-    title: "Weekly Tests",
+    title: "Weekly & Mock Tests",
     description:
-      "Stay consistent with tests assigned through your school.",
+      "Stay consistent with platform mock tests or timed tests assigned through your school.",
   },
   {
     icon: Laptop,
@@ -183,18 +187,25 @@ export default function Home() {
               with Prayas Prep.
             </p>
 
-            <div className="mt-9 flex flex-wrap gap-4">
+            <div className="mt-9 flex flex-wrap gap-3">
               <Link
-                href="/register"
+                href="/demo-test"
                 className="rounded-xl bg-white px-6 py-3.5 text-sm font-bold text-[#073568] shadow-xl transition hover:-translate-y-0.5 hover:bg-blue-50"
               >
-                Start Your Preparation <ArrowRight className="ml-2 inline" size={17} />
+                <Play className="mr-1.5 inline" size={15} />
+                Start a Demo Test
               </Link>
               <Link
-                href="#features"
-                className="rounded-xl border border-white/25 px-6 py-3.5 text-sm font-semibold text-white transition hover:bg-white/10"
+                href="/register"
+                className="rounded-xl border border-white/25 bg-white/10 px-6 py-3.5 text-sm font-semibold text-white transition hover:bg-white/20"
               >
-                Explore Features
+                Create Free Account <ArrowRight className="ml-1.5 inline" size={16} />
+              </Link>
+              <Link
+                href="/student-activation"
+                className="rounded-xl border border-white/25 px-5 py-3.5 text-sm font-semibold text-blue-100 transition hover:bg-white/10"
+              >
+                Activate School Account
               </Link>
             </div>
 
@@ -275,12 +286,20 @@ export default function Home() {
                   <p className="text-xs leading-5 text-slate-600">
                     {exam.subjects}
                   </p>
-                  <Link
-                    href="/register"
-                    className="mt-6 inline-flex items-center text-sm font-bold text-blue-700 transition group-hover:gap-2"
-                  >
-                    Get started <ArrowRight size={16} className="ml-1" />
-                  </Link>
+                  <div className="mt-6 flex items-center justify-between gap-2">
+                    <Link
+                      href={`/demo-test?exam=${exam.code}`}
+                      className="inline-flex items-center text-sm font-bold text-blue-700 transition group-hover:gap-2"
+                    >
+                      Try Demo Test <ArrowRight size={16} className="ml-1" />
+                    </Link>
+                    <Link
+                      href="/register"
+                      className="text-xs font-semibold text-slate-500 hover:text-blue-700"
+                    >
+                      Sign up
+                    </Link>
+                  </div>
                 </div>
               );
             })}

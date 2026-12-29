@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import * as XLSX from "xlsx";
 import { Download, FileSpreadsheet, Upload, X } from "lucide-react";
 import type { StudentFormData } from "../types/student";
+import { writeWatermarkedWorkbook } from "@/lib/export-watermark";
 
 type ImportRejection = {
   row: number;
@@ -56,7 +57,10 @@ function downloadTemplate() {
   const workbook = XLSX.utils.book_new();
 
   XLSX.utils.book_append_sheet(workbook, worksheet, "Students");
-  XLSX.writeFile(workbook, "prayas-prep-student-template.xlsx");
+  writeWatermarkedWorkbook(workbook, "prayas-prep-student-template.xlsx", {
+    documentTitle: "Prayas Prep Student Bulk Upload Template",
+    isTemplate: true,
+  });
 }
 
 export default function BulkUploadModal({

@@ -17,6 +17,9 @@ import {
   Menu,
   X,
   ChevronRight,
+  Award,
+  Bell,
+  BookMarked,
 } from "lucide-react";
 
 const iconMap = {
@@ -25,9 +28,12 @@ const iconMap = {
   subscriptions: CreditCard,
   syllabus: BookOpen,
   questions: FileQuestion,
+  pyq: BookMarked,
   reports: BarChart3,
   students: Users,
   tests: ClipboardList,
+  rewards: Award,
+  notifications: Bell,
   profile: User,
   settings: Settings,
 };

@@ -1,7 +1,14 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { RefreshCw, Building2, FileQuestion, GraduationCap, Activity } from "lucide-react";
+import {
+  RefreshCw,
+  Building2,
+  FileQuestion,
+  GraduationCap,
+  Activity,
+  UserCheck,
+} from "lucide-react";
 import { apiFetch } from "@/lib/api";
 
 type PlatformReport = {
@@ -10,11 +17,15 @@ type PlatformReport = {
     activeSchools: number;
     totalStudents: number;
     activatedStudents: number;
+    b2cStudents?: number;
+    b2cOnboardedStudents?: number;
     totalQuestions: number;
     masterQuestions: number;
     publishedQuestions: number;
     pendingReviewQuestions: number;
     totalTests: number;
+    platformTests?: number;
+    schoolTests?: number;
     totalAttempts: number;
     submittedAttempts: number;
     activeExams: number;
@@ -31,11 +42,25 @@ type PlatformReport = {
     activatedStudents: number;
     totalTests: number;
   }>;
+  b2cBreakdownByExam?: Array<{ examCode: string; count: number }>;
   exams: Array<{ id: string; name: string; code: string; is_active: boolean }>;
+};
+
+type B2cStudent = {
+  userId: string;
+  fullName: string;
+  email: string | null;
+  preparationPath: string | null;
+  gradeName: string | null;
+  onboardingCompleted: boolean;
+  attemptsCount: number;
+  submittedAttempts: number;
+  createdAt: string | null;
 };
 
 export default function PlatformReportsPage() {
   const [report, setReport] = useState<PlatformReport | null>(null);
+  const [b2cStudents, setB2cStudents] = useState<B2cStudent[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -43,8 +68,12 @@ export default function PlatformReportsPage() {
     setLoading(true);
     setError("");
     try {
-      const data = await apiFetch<PlatformReport>("/platform/overview");
+      const [data, b2c] = await Promise.all([
+        apiFetch<PlatformReport>("/platform/overview"),
+        apiFetch<B2cStudent[]>("/platform/b2c-students").catch(() => []),
+      ]);
       setReport(data);
+      setB2cStudents(Array.isArray(b2c) ? b2c : []);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to load reports.");
     } finally {
@@ -94,16 +123,21 @@ export default function PlatformReportsPage() {
         </p>
       ) : (
         <>
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
             <Stat
               title="Schools Active"
               value={`${report.summary.activeSchools} / ${report.summary.totalSchools}`}
               icon={Building2}
             />
             <Stat
-              title="Activated Students"
+              title="School Students"
               value={`${report.summary.activatedStudents} / ${report.summary.totalStudents}`}
               icon={GraduationCap}
+            />
+            <Stat
+              title="Individual Learners"
+              value={`${report.summary.b2cStudents ?? 0} (${report.summary.b2cOnboardedStudents ?? 0} ready)`}
+              icon={UserCheck}
             />
             <Stat
               title="Master Questions (Published)"
@@ -191,6 +225,84 @@ export default function PlatformReportsPage() {
                 </tbody>
               </table>
             </div>
+          </section>
+
+          <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 p-5">
+              <div>
+                <h2 className="text-lg font-bold text-slate-900">
+                  Individual Learners
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Self-registered students preparing directly without a school
+                  account.
+                </p>
+              </div>
+              {report.b2cBreakdownByExam && report.b2cBreakdownByExam.length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {report.b2cBreakdownByExam.map((b) => (
+                    <span
+                      key={b.examCode}
+                      className="rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700"
+                    >
+                      {b.examCode}: {b.count}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+            {b2cStudents.length === 0 ? (
+              <p className="p-8 text-center text-sm text-slate-500">
+                No self-registered individual learners yet.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[680px] text-left text-sm">
+                  <thead className="bg-slate-50 text-xs uppercase text-slate-500">
+                    <tr>
+                      <th className="px-5 py-3">Learner</th>
+                      <th className="px-5 py-3">Email</th>
+                      <th className="px-5 py-3">Target Exam</th>
+                      <th className="px-5 py-3">Grade</th>
+                      <th className="px-5 py-3">Onboarding</th>
+                      <th className="px-5 py-3">Submitted / Total Attempts</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {b2cStudents.map((st) => (
+                      <tr key={st.userId}>
+                        <td className="px-5 py-4 font-semibold text-slate-900">
+                          {st.fullName}
+                        </td>
+                        <td className="px-5 py-4 text-xs text-slate-600">
+                          {st.email ?? "—"}
+                        </td>
+                        <td className="px-5 py-4 font-semibold text-blue-700">
+                          {st.preparationPath ?? "—"}
+                        </td>
+                        <td className="px-5 py-4 text-xs text-slate-600">
+                          {st.gradeName ?? "—"}
+                        </td>
+                        <td className="px-5 py-4">
+                          <span
+                            className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
+                              st.onboardingCompleted
+                                ? "bg-emerald-50 text-emerald-700"
+                                : "bg-amber-50 text-amber-700"
+                            }`}
+                          >
+                            {st.onboardingCompleted ? "Ready" : "Pending"}
+                          </span>
+                        </td>
+                        <td className="px-5 py-4">
+                          {st.submittedAttempts} / {st.attemptsCount}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </section>
         </>
       )}

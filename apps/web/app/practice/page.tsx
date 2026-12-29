@@ -34,6 +34,10 @@ type PracticeQuestion = {
   questionText: string;
   questionType: string;
   difficulty: string;
+  sourceType?: string | null;
+  pyqYear?: number | null;
+  pyqExam?: string | null;
+  pyqPaper?: string | null;
   marks: number;
   negativeMarks: number;
   hint: string | null;
@@ -427,13 +431,21 @@ function PracticeContent() {
 
       {attemptId && !summary && current && (
         <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-5">
-          <div className="flex items-center justify-between text-xs font-semibold uppercase text-slate-500">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold uppercase text-slate-500">
             <span>
               {topicTitle} · Question {index + 1} of {questions.length}
             </span>
-            <span>
-              {current.difficulty} · +{current.marks} / -{current.negativeMarks}
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {(current.pyqYear || current.sourceType === "PREVIOUS_YEAR") && (
+                <span className="rounded-lg bg-[#061f40] px-2.5 py-1 text-[11px] font-bold normal-case text-white">
+                  {current.pyqExam || syllabus?.exam?.name || "PYQ"}
+                  {current.pyqYear ? ` · ${current.pyqYear}` : ""}
+                </span>
+              )}
+              <span>
+                {current.difficulty} · +{current.marks} / -{current.negativeMarks}
+              </span>
+            </div>
           </div>
 
           <p className="text-lg font-semibold text-slate-900">

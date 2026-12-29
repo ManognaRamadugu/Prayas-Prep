@@ -40,6 +40,7 @@ export function getDashboardData(
       performance: { overallAccuracy: 74, testsCompleted: 32, percentile: 88, weakestTopic: 'Electrostatics' },
       quickActions: [
         { id: 'practice', label: 'Practice', icon: 'create-outline', route: '/practice' },
+        { id: 'pyq', label: 'PYQs', icon: 'calendar-outline', route: '/pyq' },
         { id: 'mock', label: 'Mock Test', icon: 'timer-outline', route: '/tests' },
         { id: 'performance', label: 'Performance', icon: 'stats-chart-outline', route: '/performance' },
         { id: 'doubts', label: 'Doubts', icon: 'help-buoy-outline', route: '/doubts' },
@@ -70,6 +71,7 @@ export function getDashboardData(
       performance: { overallAccuracy: 78, testsCompleted: 27, percentile: 91, weakestTopic: 'Genetics & Evolution' },
       quickActions: [
         { id: 'practice', label: 'Practice', icon: 'create-outline', route: '/practice' },
+        { id: 'pyq', label: 'PYQs', icon: 'calendar-outline', route: '/pyq' },
         { id: 'mock', label: 'Mock Test', icon: 'timer-outline', route: '/tests' },
         { id: 'performance', label: 'Performance', icon: 'stats-chart-outline', route: '/performance' },
         { id: 'doubts', label: 'Doubts', icon: 'help-buoy-outline', route: '/doubts' },
@@ -100,6 +102,7 @@ export function getDashboardData(
       performance: { overallAccuracy: 67, testsCompleted: 18, percentile: 76, weakestTopic: 'Vectors' },
       quickActions: [
         { id: 'practice', label: 'Practice', icon: 'create-outline', route: '/practice' },
+        { id: 'pyq', label: 'PYQs', icon: 'calendar-outline', route: '/pyq' },
         { id: 'mock', label: 'Mock Test', icon: 'timer-outline', route: '/tests' },
         { id: 'performance', label: 'Performance', icon: 'stats-chart-outline', route: '/performance' },
         { id: 'doubts', label: 'Doubts', icon: 'help-buoy-outline', route: '/doubts' },
@@ -130,6 +133,7 @@ export function getDashboardData(
       performance: { overallAccuracy: 80, testsCompleted: 40, percentile: 93, weakestTopic: 'Algebraic Identities' },
       quickActions: [
         { id: 'practice', label: 'Practice', icon: 'create-outline', route: '/practice' },
+        { id: 'pyq', label: 'PYQs', icon: 'calendar-outline', route: '/pyq' },
         { id: 'mock', label: 'Mock Test', icon: 'timer-outline', route: '/tests' },
         { id: 'performance', label: 'Performance', icon: 'stats-chart-outline', route: '/performance' },
         { id: 'doubts', label: 'Doubts', icon: 'help-buoy-outline', route: '/doubts' },

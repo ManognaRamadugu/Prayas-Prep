@@ -10,12 +10,16 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { createHash, randomBytes } from 'node:crypto';
+import { NotificationsService } from '../notifications/notifications.service';
 
 @Injectable()
 export class StudentAccountsService {
   private readonly supabase: SupabaseClient;
 
-  constructor(private readonly config: ConfigService) {
+  constructor(
+    private readonly config: ConfigService,
+    private readonly notifications: NotificationsService,
+  ) {
     const url = this.config.get<string>('SUPABASE_URL');
     const key = this.config.get<string>('SUPABASE_SECRET_KEY');
 
@@ -448,6 +452,10 @@ for (const student of students) {
           .map(escapeCsv)
           .join(','),
       ),
+      '',
+      escapeCsv(
+        `PRAYAS PREP · Official Activation Codes Export · Confidential School Document · Generated: ${new Date().toISOString().replace('T', ' ').slice(0, 19)} UTC`,
+      ),
     ];
 
     return '\uFEFF' + lines.join('\r\n');
@@ -612,6 +620,16 @@ for (const student of students) {
 
       throw new BadRequestException(invalidMessage);
     }
+
+    this.notifications
+      .notifySchoolAdmins(activation.school_id, {
+        category: 'STUDENT_ACTIVATED',
+        title: 'Student Account Activated',
+        body: `${student.full_name} (@${username}) has activated their student portal account.`,
+        actionUrl: '/school-admin/students',
+        dedupeKeyPrefix: `student-activated:${student.id}`,
+      })
+      .catch(() => {});
 
     return {
       message: 'Student account activated successfully.',

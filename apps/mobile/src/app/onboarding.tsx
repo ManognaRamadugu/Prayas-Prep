@@ -12,34 +12,40 @@ import {
 import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
-import { supabase } from "../../lib/supabase";
+import { apiFetch } from "../../lib/api";
 
-const preparationOptions = [
-  {
-    id: "JEE",
+const examMeta: Record<
+  string,
+  { title: string; subtitle: string; icon: "rocket-outline" | "medical-outline" | "school-outline" | "book-outline" }
+> = {
+  JEE: {
     title: "JEE",
     subtitle: "Engineering Entrance",
-    icon: "rocket-outline" as const,
+    icon: "rocket-outline",
   },
-  {
-    id: "NEET",
+  NEET: {
     title: "NEET",
     subtitle: "Medical Entrance",
-    icon: "medical-outline" as const,
+    icon: "medical-outline",
   },
-  {
-    id: "EAMCET",
+  EAMCET: {
     title: "EAMCET",
     subtitle: "Engineering Entrance",
-    icon: "school-outline" as const,
+    icon: "school-outline",
   },
-  {
-    id: "FOUNDATION",
+  FOUNDATION: {
     title: "IIT Foundation",
     subtitle: "Classes 6–12",
-    icon: "book-outline" as const,
+    icon: "book-outline",
   },
-];
+};
+
+type Exam = {
+  id: string;
+  name: string;
+  code: string;
+  description: string | null;
+};
 
 type Grade = {
   id: string;
@@ -47,32 +53,57 @@ type Grade = {
   sequence: number;
 };
 
+type StudentProfileApiResponse = {
+  allowedExams: Exam[];
+  grades: Grade[];
+  profile: {
+    preparation_path: string | null;
+    grade_id: string | null;
+  };
+};
+
 export default function OnboardingScreen() {
   const [selectedExam, setSelectedExam] = useState<string | null>(null);
   const [selectedGrade, setSelectedGrade] = useState<Grade | null>(null);
+  const [exams, setExams] = useState<Exam[]>([]);
   const [grades, setGrades] = useState<Grade[]>([]);
   const [loadingGrades, setLoadingGrades] = useState(true);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    async function loadGrades() {
-      const { data, error } = await supabase
-        .from("grades")
-        .select("id, name, sequence")
-        .eq("is_active", true)
-        .order("sequence");
+    async function loadSetup() {
+      try {
+        await apiFetch("/student/ensure-b2c-role", { method: "POST" }).catch(
+          () => null
+        );
+        const res = await apiFetch<StudentProfileApiResponse>("/student/profile");
+        const allowed = res.allowedExams ?? [];
+        const gradeList = res.grades ?? [];
+        setExams(allowed);
+        setGrades(gradeList);
 
-      if (error) {
-        console.error("Grade loading error:", error);
-        Alert.alert("Unable to load classes", "Please try again.");
-      } else {
-        setGrades(data ?? []);
+        if (res.profile?.preparation_path) {
+          setSelectedExam(res.profile.preparation_path);
+        } else if (allowed.length === 1) {
+          setSelectedExam(allowed[0].code);
+        }
+
+        if (res.profile?.grade_id) {
+          const matchedGrade = gradeList.find((g) => g.id === res.profile.grade_id);
+          if (matchedGrade) setSelectedGrade(matchedGrade);
+        }
+      } catch (error) {
+        console.error("Onboarding load error:", error);
+        Alert.alert(
+          "Unable to load setup",
+          error instanceof Error ? error.message : "Please try again."
+        );
+      } finally {
+        setLoadingGrades(false);
       }
-
-      setLoadingGrades(false);
     }
 
-    loadGrades();
+    void loadSetup();
   }, []);
 
   const availableGrades = grades.filter((grade) => {
@@ -97,42 +128,21 @@ export default function OnboardingScreen() {
     try {
       setLoading(true);
 
-      const {
-        data: { user },
-        error: userError,
-      } = await supabase.auth.getUser();
-
-      if (userError || !user) {
-        Alert.alert("Session expired", "Please log in again.");
-        router.replace("/login");
-        return;
-      }
-
-      const { data, error } = await supabase
-        .from("student_profiles")
-        .update({
+      await apiFetch("/student/onboarding", {
+        method: "PATCH",
+        body: JSON.stringify({
           preparation_path: selectedExam,
           grade_id: selectedGrade.id,
-          onboarding_completed: true,
-        })
-        .eq("user_id", user.id)
-        .select("user_id")
-        .maybeSingle();
-
-      if (error || !data) {
-        console.error("Onboarding save error:", error);
-
-        Alert.alert(
-          "Couldn't save your selection",
-          error?.message ?? "Student profile not found. Please contact support."
-        );
-        return;
-      }
+        }),
+      });
 
       router.replace("/dashboard");
     } catch (error) {
-      console.error("Unexpected onboarding error:", error);
-      Alert.alert("Something went wrong", "Please try again.");
+      console.error("Onboarding save error:", error);
+      Alert.alert(
+        "Couldn't save your selection",
+        error instanceof Error ? error.message : "Please try again."
+      );
     } finally {
       setLoading(false);
     }
@@ -172,13 +182,21 @@ export default function OnboardingScreen() {
         <View style={styles.optionsContainer}>
           <Text style={styles.sectionLabel}>1. CHOOSE YOUR PREPARATION PATH</Text>
 
-          {preparationOptions.map((option) => {
-            const isSelected = selectedExam === option.id;
+          {loadingGrades ? (
+            <ActivityIndicator color="#4F8CFF" />
+          ) : exams.map((exam) => {
+            const code = exam.code.toUpperCase();
+            const meta = examMeta[code] ?? {
+              title: exam.name,
+              subtitle: exam.description || exam.code,
+              icon: "book-outline" as const,
+            };
+            const isSelected = selectedExam === exam.code;
 
             return (
               <Pressable
-                key={option.id}
-                onPress={() => handleExamSelection(option.id)}
+                key={exam.id}
+                onPress={() => handleExamSelection(exam.code)}
                 style={[
                   styles.option,
                   isSelected && styles.selectedOption,
@@ -191,15 +209,15 @@ export default function OnboardingScreen() {
                   ]}
                 >
                   <Ionicons
-                    name={option.icon}
+                    name={meta.icon}
                     size={23}
                     color={isSelected ? "#FFFFFF" : "#8B98AD"}
                   />
                 </View>
 
                 <View style={styles.optionTextContainer}>
-                  <Text style={styles.optionTitle}>{option.title}</Text>
-                  <Text style={styles.optionSubtitle}>{option.subtitle}</Text>
+                  <Text style={styles.optionTitle}>{meta.title}</Text>
+                  <Text style={styles.optionSubtitle}>{meta.subtitle}</Text>
                 </View>
 
                 <View

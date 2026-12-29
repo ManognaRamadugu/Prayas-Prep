@@ -291,8 +291,8 @@ export default function NewSchoolTestPage() {
                 2. Class &amp; Section Assignment
               </h2>
               <p className="text-xs text-slate-500">
-                Assign this test to specific classes and sections in your
-                school.
+                Assign this test to specific classes and sections. Students only
+                see tests matching both their class/section and selected exam.
               </p>
             </div>
             <button

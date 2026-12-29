@@ -41,6 +41,9 @@ export default function NewQuestionPage() {
   const [questionType, setQuestionType] = useState("SINGLE_CHOICE");
   const [difficulty, setDifficulty] = useState("MEDIUM");
   const [sourceType, setSourceType] = useState("VERIFIED");
+  const [pyqYear, setPyqYear] = useState("");
+  const [pyqExam, setPyqExam] = useState("");
+  const [pyqPaper, setPyqPaper] = useState("");
   const [options, setOptions] = useState<Option[]>([
     { option_text: "", is_correct: false },
     { option_text: "", is_correct: false },
@@ -280,6 +283,13 @@ export default function NewQuestionPage() {
       question_type: questionType,
       difficulty,
       source_type: sourceType,
+      ...(sourceType === "PREVIOUS_YEAR"
+        ? {
+            pyq_year: pyqYear.trim() ? Number(pyqYear) : null,
+            pyq_exam: pyqExam.trim() || null,
+            pyq_paper: pyqPaper.trim() || null,
+          }
+        : {}),
       explanation,
       hint,
       marks: Number(marks),
@@ -530,6 +540,41 @@ export default function NewQuestionPage() {
             />
           </label>
         </div>
+
+        {sourceType === "PREVIOUS_YEAR" && (
+          <div className="mt-5 grid gap-5 rounded-xl border border-blue-200 bg-blue-50/50 p-4 md:grid-cols-3">
+            <label className={labelClass}>
+              Exam Year
+              <input
+                type="number"
+                min={1970}
+                max={2100}
+                className={fieldClass}
+                value={pyqYear}
+                onChange={(e) => setPyqYear(e.target.value)}
+                placeholder="e.g. 2024"
+              />
+            </label>
+            <label className={labelClass}>
+              Exam Name (Corner Badge)
+              <input
+                className={fieldClass}
+                value={pyqExam}
+                onChange={(e) => setPyqExam(e.target.value)}
+                placeholder="e.g. JEE Main or NEET UG"
+              />
+            </label>
+            <label className={labelClass}>
+              Paper / Shift (Optional)
+              <input
+                className={fieldClass}
+                value={pyqPaper}
+                onChange={(e) => setPyqPaper(e.target.value)}
+                placeholder="e.g. Jan 27 Shift 1"
+              />
+            </label>
+          </div>
+        )}
 
         <div className="mt-5">
           <label className={labelClass}>

@@ -14,6 +14,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { supabase } from "../../lib/supabase";
+import { apiFetch } from "../../lib/api";
 
 export default function RegisterScreen() {
   const [fullName, setFullName] = useState("");
@@ -53,6 +54,7 @@ export default function RegisterScreen() {
         options: {
           data: {
             full_name: fullName.trim(),
+            signup_channel: "B2C_STUDENT",
           },
         },
       });
@@ -63,7 +65,10 @@ export default function RegisterScreen() {
       }
 
       if (data.session) {
-        router.replace("/dashboard");
+        await apiFetch("/student/ensure-b2c-role", { method: "POST" }).catch(
+          () => null
+        );
+        router.replace("/onboarding");
       } else {
         Alert.alert(
           "Registration successful 🎉",

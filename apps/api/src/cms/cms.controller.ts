@@ -96,6 +96,7 @@ export class CmsController {
     @Query('difficulty') difficulty?: string,
     @Query('sourceType') sourceType?: string,
     @Query('ownership') ownership?: string,
+    @Query('pyqYear') pyqYear?: string,
     @Query('search') search?: string,
   ) {
     return this.cms.getQuestions(this.token(auth), {
@@ -110,6 +111,7 @@ export class CmsController {
       difficulty,
       sourceType,
       ownership,
+      pyqYear: pyqYear ? Number(pyqYear) : undefined,
       search,
     });
   }
@@ -139,6 +141,25 @@ export class CmsController {
       this.token(auth),
       body?.questions,
     );
+  }
+
+  @Post('questions/bulk-action')
+  bulkQuestionAction(
+    @Headers('authorization') auth: string,
+    @Body()
+    body: {
+      ids: string[];
+      action:
+        | 'SUBMIT_REVIEW'
+        | 'APPROVE'
+        | 'PUBLISH'
+        | 'RETURN_DRAFT'
+        | 'REJECT'
+        | 'ARCHIVE';
+      comments?: string;
+    },
+  ) {
+    return this.cms.bulkQuestionAction(this.token(auth), body);
   }
 
   @Patch('questions/:id')
@@ -199,6 +220,43 @@ export class CmsController {
   @Get('syllabus/topic-index')
   getTopicIndex(@Headers('authorization') auth: string) {
     return this.cms.getTopicIndex(this.token(auth));
+  }
+
+  @Get('syllabus/overview')
+  getSyllabusOverview(@Headers('authorization') auth: string) {
+    return this.cms.getSyllabusOverview(this.token(auth));
+  }
+
+  @Get('pyqs/summary')
+  getPyqSummary(@Headers('authorization') auth: string) {
+    return this.cms.getPyqSummary(this.token(auth));
+  }
+
+  @Post('pyqs/publish')
+  publishPyqPaper(
+    @Headers('authorization') auth: string,
+    @Body() body: { pyqYear?: number; pyqExam?: string; pyqPaper?: string },
+  ) {
+    return this.cms.publishPyqPaper(this.token(auth), body);
+  }
+
+  @Post('pyqs/extract-media')
+  extractPyqMedia(
+    @Headers('authorization') auth: string,
+    @Body()
+    body: {
+      examCode?: string;
+      defaultYear?: number;
+      defaultExamLabel?: string;
+      defaultPaperLabel?: string;
+      files: Array<{
+        fileName: string;
+        mimeType: string;
+        base64Data: string;
+      }>;
+    },
+  ) {
+    return this.cms.extractPyqMedia(this.token(auth), body);
   }
 
   @Post('syllabus/exams')

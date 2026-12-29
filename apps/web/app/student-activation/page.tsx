@@ -354,7 +354,17 @@ export default function StudentActivationPage() {
               </form>
             )}
 
-            <p className="mt-8 text-center text-xs leading-5 text-slate-400">
+            <div className="mt-6 border-t border-slate-100 pt-4 text-center text-xs text-slate-500">
+              Preparing independently without a school?{" "}
+              <Link
+                href="/register"
+                className="font-semibold text-blue-700 hover:underline"
+              >
+                Create a free individual account
+              </Link>
+            </div>
+
+            <p className="mt-5 text-center text-xs leading-5 text-slate-400">
               Prayas Prep · Learn, practise, and progress.
             </p>
           </div>

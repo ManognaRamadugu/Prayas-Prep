@@ -11,6 +11,9 @@ import {
 
 import { ConfigService } from '@nestjs/config';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import { inflateSync } from 'node:zlib';
+import { GoogleGenAI } from '@google/genai';
+import OpenAI from 'openai';
 import { resolveFilteredTopicIds } from '../common/syllabus-filter.helper';
 
 type QuestionInput = {
@@ -18,6 +21,10 @@ type QuestionInput = {
   question_type: 'SINGLE_CHOICE' | 'MULTIPLE_CHOICE' | 'NUMERICAL' | 'TRUE_FALSE';
   difficulty: 'EASY' | 'MEDIUM' | 'HARD';
   source_type?: 'VERIFIED' | 'IMPORTED' | 'PREVIOUS_YEAR' | 'TEACHER_CREATED';
+  pyq_year?: number | null;
+  pyq_exam?: string | null;
+  pyq_paper?: string | null;
+  publish?: boolean;
   explanation?: string;
   hint?: string;
   marks?: number;
@@ -399,13 +406,28 @@ return filteredData;
     }
 
     if (!subject) {
+      const { data: examRow } = await this.db
+        .from('exams')
+        .select('code')
+        .eq('id', body.exam_id)
+        .maybeSingle();
+
+      const { data: globalCodeMatch } = await this.db
+        .from('subjects')
+        .select('id')
+        .eq('code', code)
+        .maybeSingle();
+
+      const insertCode = globalCodeMatch
+        ? `${String(examRow?.code ?? 'EXM').toUpperCase().slice(0, 8)}_${code}`.slice(0, 32)
+        : code;
+
       const { data: createdSubject, error: createError } = await this.db
         .from('subjects')
         .insert({
           exam_id: body.exam_id,
           name,
-          code,
-          display_order: sequence,
+          code: insertCode,
           is_active: true,
         })
         .select('id')
@@ -679,6 +701,7 @@ return filteredData;
       difficulty?: string;
       sourceType?: string;
       ownership?: string;
+      pyqYear?: number;
       search?: string;
     },
   ) {
@@ -699,11 +722,21 @@ return filteredData;
         difficulty,
         marks,
         negative_marks,
+        explanation,
+        hint,
+        version,
         status,
         source_type,
+        pyq_year,
+        pyq_exam,
+        pyq_paper,
         tags,
         created_at,
-        question_topics(topic_id)
+        reviewed_at,
+        published_at,
+        question_topics(topic_id),
+        question_options(id,option_text,option_order,is_correct),
+        question_answers(id,answer_text)
       `)
       .order('created_at', { ascending: false });
 
@@ -717,6 +750,9 @@ return filteredData;
     if (filters.sourceType) {
       query = query.eq('source_type', filters.sourceType.toUpperCase());
     }
+    if (filters.pyqYear) {
+      query = query.eq('pyq_year', filters.pyqYear);
+    }
     if (filters.ownership === 'MASTER') {
       query = query.is('school_id', null);
     } else if (filters.ownership === 'SCHOOL') {
@@ -729,28 +765,35 @@ return filteredData;
     const searchTerm = filters.search?.trim().toLowerCase() ?? '';
     const topicSet = matchingTopicIds ? new Set(matchingTopicIds) : null;
 
-    return (data ?? []).filter((question: any) => {
-      if (topicSet) {
-        const hasTopic = question.question_topics?.some((link: any) =>
-          topicSet.has(link.topic_id),
-        );
-        if (!hasTopic) return false;
-      }
+    return (data ?? [])
+      .filter((question: any) => {
+        if (topicSet) {
+          const hasTopic = question.question_topics?.some((link: any) =>
+            topicSet.has(link.topic_id),
+          );
+          if (!hasTopic) return false;
+        }
 
-      if (searchTerm) {
-        const textMatch = String(question.question_text ?? '')
-          .toLowerCase()
-          .includes(searchTerm);
-        const tagMatch = Array.isArray(question.tags)
-          ? question.tags.some((t: string) =>
-              t.toLowerCase().includes(searchTerm),
-            )
-          : false;
-        if (!textMatch && !tagMatch) return false;
-      }
+        if (searchTerm) {
+          const textMatch = String(question.question_text ?? '')
+            .toLowerCase()
+            .includes(searchTerm);
+          const tagMatch = Array.isArray(question.tags)
+            ? question.tags.some((t: string) =>
+                t.toLowerCase().includes(searchTerm),
+              )
+            : false;
+          if (!textMatch && !tagMatch) return false;
+        }
 
-      return true;
-    });
+        return true;
+      })
+      .map((question: any) => ({
+        ...question,
+        question_options: [...(question.question_options ?? [])].sort(
+          (a: any, b: any) => (a.option_order ?? 0) - (b.option_order ?? 0),
+        ),
+      }));
   }
 
   async getQuestion(token: string, id: string) {
@@ -762,7 +805,8 @@ return filteredData;
         *,
         question_options(id,option_text,option_order,is_correct),
         question_answers(id,answer_text),
-        question_topics(topic_id)
+        question_topics(topic_id),
+        question_reviews(*)
       `)
       .eq('id', id)
       .maybeSingle();
@@ -770,7 +814,12 @@ return filteredData;
     if (error) await this.failOnError(error, 'Unable to load question.');
     if (!data) throw new NotFoundException('Question not found.');
 
-    return data;
+    return {
+      ...data,
+      question_options: [...(data.question_options ?? [])].sort(
+        (a: any, b: any) => (a.option_order ?? 0) - (b.option_order ?? 0),
+      ),
+    };
   }
 
   private validateQuestion(input: QuestionInput) {
@@ -863,21 +912,35 @@ return filteredData;
       throw new BadRequestException('One or more selected topics are invalid.');
     }
 
+    const parsedPyqYear =
+      input.pyq_year != null && String(input.pyq_year).trim() !== ''
+        ? Number(input.pyq_year)
+        : null;
+    if (parsedPyqYear !== null && (!Number.isInteger(parsedPyqYear) || parsedPyqYear < 1970 || parsedPyqYear > 2100)) {
+      throw new BadRequestException('PYQ year must be a valid year between 1970 and 2100.');
+    }
+
+    const effectiveSourceType =
+      parsedPyqYear !== null ? 'PREVIOUS_YEAR' : input.source_type ?? 'VERIFIED';
+
     const { data: question, error } = await this.db
       .from('questions')
       .insert({
         question_text: input.question_text.trim(),
         question_type: input.question_type,
         difficulty: input.difficulty,
-        source_type: input.source_type ?? 'VERIFIED',
+        source_type: effectiveSourceType,
+        pyq_year: parsedPyqYear,
+        pyq_exam: input.pyq_exam?.trim() || null,
+        pyq_paper: input.pyq_paper?.trim() || null,
         explanation: input.explanation ?? null,
         hint: input.hint ?? null,
         marks: input.marks ?? 1,
         negative_marks: input.negative_marks ?? 0,
         tags: input.tags ?? [],
         is_group_question: input.is_group_question ?? false,
-        status: 'DRAFT',
-        is_active: false,
+        status: input.publish ? 'PUBLISHED' : 'DRAFT',
+        is_active: Boolean(input.publish),
         created_by: userId,
       })
       .select('id')
@@ -999,6 +1062,20 @@ const questionId = question.id;
         );
       }
 
+      if (question.pyq_year != null && String(question.pyq_year).trim() !== '') {
+        const y = Number(question.pyq_year);
+        if (!Number.isInteger(y) || y < 1970 || y > 2100) {
+          throw new BadRequestException(
+            `Row ${index + 2}: PYQ year must be between 1970 and 2100.`,
+          );
+        }
+        question.pyq_year = y;
+        question.source_type = 'PREVIOUS_YEAR';
+      } else {
+        question.pyq_year = null;
+      }
+      question.pyq_exam = question.pyq_exam?.trim() || null;
+      question.pyq_paper = question.pyq_paper?.trim() || null;
       question.source_type = question.source_type ?? 'IMPORTED';
     }
 
@@ -1055,13 +1132,25 @@ const questionId = question.id;
       );
     }
 
+    const parsedPyqYear =
+      input.pyq_year != null && String(input.pyq_year).trim() !== ''
+        ? Number(input.pyq_year)
+        : null;
+    if (parsedPyqYear !== null && (!Number.isInteger(parsedPyqYear) || parsedPyqYear < 1970 || parsedPyqYear > 2100)) {
+      throw new BadRequestException('PYQ year must be a valid year between 1970 and 2100.');
+    }
+
     const { error } = await this.db
       .from('questions')
       .update({
         question_text: input.question_text.trim(),
         question_type: input.question_type,
         difficulty: input.difficulty,
-        source_type: input.source_type ?? 'VERIFIED',
+        source_type:
+          parsedPyqYear !== null ? 'PREVIOUS_YEAR' : input.source_type ?? 'VERIFIED',
+        pyq_year: parsedPyqYear,
+        pyq_exam: input.pyq_exam?.trim() || null,
+        pyq_paper: input.pyq_paper?.trim() || null,
         explanation: input.explanation ?? null,
         hint: input.hint ?? null,
         marks: input.marks ?? 1,
@@ -1238,6 +1327,161 @@ const questionId = question.id;
     return { id, status: 'ARCHIVED' };
   }
 
+  /**
+   * Executes batch workflow transitions (submit, approve, publish, return, reject, archive)
+   * from the Master Question Bank review console while logging review decisions.
+   */
+  async bulkQuestionAction(
+    token: string,
+    body: {
+      ids: string[];
+      action:
+        | 'SUBMIT_REVIEW'
+        | 'APPROVE'
+        | 'PUBLISH'
+        | 'RETURN_DRAFT'
+        | 'REJECT'
+        | 'ARCHIVE';
+      comments?: string;
+    },
+  ) {
+    const userId = await this.authorize(token);
+    const ids = [...new Set((body?.ids ?? []).filter(Boolean))];
+
+    if (!ids.length) {
+      throw new BadRequestException('Select at least one question.');
+    }
+    if (ids.length > 500) {
+      throw new BadRequestException(
+        'A maximum of 500 questions can be updated at once.',
+      );
+    }
+
+    const allowedActions = [
+      'SUBMIT_REVIEW',
+      'APPROVE',
+      'PUBLISH',
+      'RETURN_DRAFT',
+      'REJECT',
+      'ARCHIVE',
+    ];
+    if (!allowedActions.includes(body?.action)) {
+      throw new BadRequestException('Invalid bulk action.');
+    }
+
+    const { data: rows, error: fetchError } = await this.db
+      .from('questions')
+      .select('id,status')
+      .in('id', ids);
+
+    if (fetchError) {
+      await this.failOnError(fetchError, 'Unable to load selected questions.');
+    }
+
+    const found = rows ?? [];
+    const now = new Date().toISOString();
+    const comments = body.comments?.trim() || null;
+
+    let eligible: Array<{ id: string; status: string }> = [];
+    let updatePatch: Record<string, unknown> = {};
+    let reviewDecision: 'APPROVED' | 'REJECTED' | 'RETURNED' | null = null;
+
+    switch (body.action) {
+      case 'SUBMIT_REVIEW':
+        eligible = found.filter((q) => q.status === 'DRAFT');
+        updatePatch = { status: 'PENDING_REVIEW' };
+        break;
+      case 'APPROVE':
+        eligible = found.filter(
+          (q) => q.status === 'DRAFT' || q.status === 'PENDING_REVIEW',
+        );
+        updatePatch = { status: 'APPROVED', reviewed_at: now };
+        reviewDecision = 'APPROVED';
+        break;
+      case 'PUBLISH':
+        eligible = found.filter(
+          (q) =>
+            q.status === 'DRAFT' ||
+            q.status === 'PENDING_REVIEW' ||
+            q.status === 'APPROVED',
+        );
+        updatePatch = {
+          status: 'PUBLISHED',
+          is_active: true,
+          published_at: now,
+          reviewed_at: now,
+        };
+        reviewDecision = 'APPROVED';
+        break;
+      case 'RETURN_DRAFT':
+        eligible = found.filter(
+          (q) => q.status === 'PENDING_REVIEW' || q.status === 'APPROVED',
+        );
+        updatePatch = { status: 'DRAFT' };
+        reviewDecision = 'RETURNED';
+        break;
+      case 'REJECT':
+        eligible = found.filter(
+          (q) =>
+            q.status === 'DRAFT' ||
+            q.status === 'PENDING_REVIEW' ||
+            q.status === 'APPROVED',
+        );
+        updatePatch = { status: 'REJECTED', is_active: false, reviewed_at: now };
+        reviewDecision = 'REJECTED';
+        break;
+      case 'ARCHIVE':
+        eligible = found.filter((q) => q.status !== 'ARCHIVED');
+        updatePatch = { status: 'ARCHIVED', is_active: false };
+        break;
+    }
+
+    if (!eligible.length) {
+      return {
+        requested: ids.length,
+        updated: 0,
+        skipped: ids.length,
+        action: body.action,
+      };
+    }
+
+    const eligibleIds = eligible.map((q) => q.id);
+
+    const { error: updateError } = await this.db
+      .from('questions')
+      .update(updatePatch)
+      .in('id', eligibleIds);
+
+    if (updateError) {
+      await this.failOnError(updateError, 'Unable to update selected questions.');
+    }
+
+    if (reviewDecision) {
+      const reviewTargets =
+        body.action === 'PUBLISH'
+          ? eligible.filter((q) => q.status !== 'APPROVED')
+          : eligible;
+
+      if (reviewTargets.length > 0) {
+        await this.db.from('question_reviews').insert(
+          reviewTargets.map((q) => ({
+            question_id: q.id,
+            reviewer_id: userId,
+            decision: reviewDecision,
+            comments,
+          })),
+        );
+      }
+    }
+
+    return {
+      requested: ids.length,
+      updated: eligibleIds.length,
+      skipped: ids.length - eligibleIds.length,
+      action: body.action,
+    };
+  }
+
   async createQuestionVersion(token: string, id: string) {
     const userId = await this.authorize(token);
 
@@ -1250,6 +1494,9 @@ const questionId = question.id;
         question_type: existing.question_type,
         difficulty: existing.difficulty,
         source_type: existing.source_type ?? 'VERIFIED',
+        pyq_year: existing.pyq_year ?? null,
+        pyq_exam: existing.pyq_exam ?? null,
+        pyq_paper: existing.pyq_paper ?? null,
         explanation: existing.explanation ?? null,
         hint: existing.hint ?? null,
         marks: existing.marks ?? 1,
@@ -1376,6 +1623,93 @@ const questionId = question.id;
     return data;
   }
 
+  private async resolveAcademicLevelIdForCurriculum(
+    examId: string,
+    curriculumName: string,
+    gradeHint?: string,
+  ): Promise<string> {
+    const [{ data: levels }, { data: existingCurricula }] = await Promise.all([
+      this.db.from('academic_levels').select('id, name, code'),
+      this.db
+        .from('curricula')
+        .select('academic_level_id')
+        .eq('exam_id', examId),
+    ]);
+
+    const usedIds = new Set(
+      (existingCurricula ?? [])
+        .map((c: any) => c.academic_level_id)
+        .filter(Boolean),
+    );
+    const available = (levels ?? []).filter((l: any) => !usedIds.has(l.id));
+
+    const hint = `${curriculumName} ${gradeHint ?? ''}`.toLowerCase();
+    const classNumMatch = hint.match(/(?:class|grade)\s*(\d{1,2})/i);
+    if (classNumMatch && available.length > 0) {
+      const targetNum = classNumMatch[1];
+      const exactClass = available.find(
+        (l: any) =>
+          String(l.code ?? '').toUpperCase() === `CLASS_${targetNum}` ||
+          String(l.name ?? '').toLowerCase().includes(`class ${targetNum}`),
+      );
+      if (exactClass) return exactClass.id;
+    }
+
+    const matchedByName = available.find(
+      (l: any) =>
+        String(l.name ?? '').trim().toLowerCase() ===
+        curriculumName.trim().toLowerCase(),
+    );
+    if (matchedByName) return matchedByName.id;
+
+    if (available.length > 0 && !gradeHint) {
+      return available[0].id;
+    }
+
+    const baseCode =
+      (classNumMatch
+        ? `CLASS_${classNumMatch[1]}`
+        : curriculumName
+            .trim()
+            .toUpperCase()
+            .replace(/[^A-Z0-9]+/g, '_')
+            .replace(/^_+|_+$/g, '')
+            .slice(0, 24)) || 'GENERAL';
+
+    // Reuse an unlinked level with baseCode if available, otherwise create a unique academic level
+    const existingBase = available.find(
+      (l: any) => String(l.code ?? '').toUpperCase() === baseCode,
+    );
+    if (existingBase) return existingBase.id;
+
+    const existingAllWithBase = (levels ?? []).find(
+      (l: any) => String(l.code ?? '').toUpperCase() === baseCode,
+    );
+
+    const insertCode = existingAllWithBase
+      ? `${baseCode.slice(0, 20)}_${Date.now().toString(36).toUpperCase().slice(-5)}`
+      : baseCode;
+
+    const { data: createdLevel, error: levelError } = await this.db
+      .from('academic_levels')
+      .insert({
+        name: curriculumName.trim() || insertCode,
+        code: insertCode,
+        level_type: 'CURRICULUM',
+      })
+      .select('id')
+      .single();
+
+    if (levelError || !createdLevel) {
+      if (available.length > 0) return available[0].id;
+      throw new InternalServerErrorException(
+        `Unable to resolve academic level for curriculum: ${levelError?.message ?? 'Unknown error'}`,
+      );
+    }
+
+    return createdLevel.id;
+  }
+
   async createCurriculum(
     token: string,
     body: { exam_id: string; name: string; description?: string },
@@ -1386,10 +1720,16 @@ const questionId = question.id;
       throw new BadRequestException('Exam and curriculum name are required.');
     }
 
+    const academicLevelId = await this.resolveAcademicLevelIdForCurriculum(
+      body.exam_id,
+      name,
+    );
+
     const { data, error } = await this.db
       .from('curricula')
       .insert({
         exam_id: body.exam_id,
+        academic_level_id: academicLevelId,
         name,
         description: body.description?.trim() || null,
         is_active: true,
@@ -1612,6 +1952,671 @@ const questionId = question.id;
       .filter(Boolean);
   }
 
+  async getSyllabusOverview(token: string) {
+    await this.authorize(token);
+
+    const [examsRes, curriculaRes, gradesRes, subjectsRes, csRes, chaptersRes, topicsRes] =
+      await Promise.all([
+        this.db.from('exams').select('id, name, code, is_active'),
+        this.db.from('curricula').select('id, exam_id, name, is_active'),
+        this.db.from('grades').select('id, name, code, sequence'),
+        this.db.from('subjects').select('id, name, code, is_active'),
+        this.db.from('curriculum_subjects').select('id, curriculum_id, subject_id, grade_id'),
+        this.db
+          .from('chapters')
+          .select('id, curriculum_subject_id, name, description, sequence, is_active')
+          .order('sequence'),
+        this.db
+          .from('topics')
+          .select('id, chapter_id, name, sequence, is_active')
+          .order('sequence'),
+      ]);
+
+    if (
+      examsRes.error ||
+      curriculaRes.error ||
+      gradesRes.error ||
+      subjectsRes.error ||
+      csRes.error ||
+      chaptersRes.error ||
+      topicsRes.error
+    ) {
+      throw new InternalServerErrorException('Unable to load syllabus overview.');
+    }
+
+    const examMap = new Map((examsRes.data ?? []).map((e: any) => [e.id, e]));
+    const currMap = new Map((curriculaRes.data ?? []).map((c: any) => [c.id, c]));
+    const gradeMap = new Map((gradesRes.data ?? []).map((g: any) => [g.id, g]));
+    const subMap = new Map((subjectsRes.data ?? []).map((s: any) => [s.id, s]));
+    const csMap = new Map((csRes.data ?? []).map((m: any) => [m.id, m]));
+
+    const topicsByChapter = new Map<string, any[]>();
+    for (const t of topicsRes.data ?? []) {
+      const list = topicsByChapter.get(t.chapter_id) ?? [];
+      list.push({
+        id: t.id,
+        name: t.name,
+        sequence: t.sequence,
+        is_active: t.is_active,
+      });
+      topicsByChapter.set(t.chapter_id, list);
+    }
+
+    const chaptersList = (chaptersRes.data ?? [])
+      .map((ch: any) => {
+        const mapping = csMap.get(ch.curriculum_subject_id);
+        const subject = mapping ? subMap.get(mapping.subject_id) : null;
+        const curriculum = mapping ? currMap.get(mapping.curriculum_id) : null;
+        const exam = curriculum ? examMap.get(curriculum.exam_id) : null;
+        const grade = mapping?.grade_id ? gradeMap.get(mapping.grade_id) : null;
+        if (!subject || !curriculum || !exam) return null;
+        const chTopics = topicsByChapter.get(ch.id) ?? [];
+        return {
+          chapter_id: ch.id,
+          chapter_name: ch.name,
+          chapter_sequence: ch.sequence,
+          chapter_is_active: ch.is_active,
+          curriculum_subject_id: ch.curriculum_subject_id,
+          subject_id: subject.id,
+          subject_name: subject.name,
+          subject_code: subject.code,
+          grade_id: grade?.id ?? null,
+          grade_name: grade?.name ?? 'All Grades',
+          grade_sequence: grade?.sequence ?? 0,
+          curriculum_id: curriculum.id,
+          curriculum_name: curriculum.name,
+          exam_id: exam.id,
+          exam_name: exam.name,
+          exam_code: exam.code,
+          topic_count: chTopics.length,
+          active_topic_count: chTopics.filter((t) => t.is_active).length,
+          topics: chTopics,
+        };
+      })
+      .filter(Boolean)
+      .sort((a: any, b: any) => {
+        if (a.exam_name !== b.exam_name) return a.exam_name.localeCompare(b.exam_name);
+        if (a.grade_sequence !== b.grade_sequence) return a.grade_sequence - b.grade_sequence;
+        if (a.subject_name !== b.subject_name) return a.subject_name.localeCompare(b.subject_name);
+        return a.chapter_sequence - b.chapter_sequence;
+      });
+
+    return {
+      totalChapters: chaptersList.length,
+      totalTopics: (topicsRes.data ?? []).length,
+      chapters: chaptersList,
+    };
+  }
+
+  async getPyqSummary(token: string) {
+    await this.authorize(token);
+
+    const [qRes, qtRes, topicsRes, chRes, csRes, subRes, currRes, examRes] =
+      await Promise.all([
+        this.db
+          .from('questions')
+          .select('id, status, is_active, pyq_year, pyq_exam, pyq_paper, created_at')
+          .eq('source_type', 'PREVIOUS_YEAR')
+          .is('school_id', null)
+          .order('created_at', { ascending: false }),
+        this.db.from('question_topics').select('question_id, topic_id'),
+        this.db.from('topics').select('id, chapter_id, name'),
+        this.db.from('chapters').select('id, curriculum_subject_id, name'),
+        this.db.from('curriculum_subjects').select('id, curriculum_id, subject_id'),
+        this.db.from('subjects').select('id, name, code'),
+        this.db.from('curricula').select('id, exam_id'),
+        this.db.from('exams').select('id, name, code'),
+      ]);
+
+    if (qRes.error) {
+      if (
+        qRes.error.code === '42703' ||
+        String(qRes.error.message ?? '').includes('pyq_year')
+      ) {
+        throw new BadRequestException(
+          'PYQ database columns are missing. Run supabase/migrations/20261222000000_previous_year_questions.sql in Supabase SQL Editor.',
+        );
+      }
+      await this.failOnError(qRes.error, 'Unable to load PYQ papers.');
+    }
+
+    const topicMap = new Map((topicsRes.data ?? []).map((t: any) => [t.id, t]));
+    const chMap = new Map((chRes.data ?? []).map((c: any) => [c.id, c]));
+    const csMap = new Map((csRes.data ?? []).map((m: any) => [m.id, m]));
+    const subMap = new Map((subRes.data ?? []).map((s: any) => [s.id, s]));
+    const currMap = new Map((currRes.data ?? []).map((c: any) => [c.id, c]));
+    const examMap = new Map((examRes.data ?? []).map((e: any) => [e.id, e]));
+
+    const topicsByQuestion = new Map<string, string[]>();
+    for (const link of qtRes.data ?? []) {
+      const arr = topicsByQuestion.get(link.question_id) ?? [];
+      arr.push(link.topic_id);
+      topicsByQuestion.set(link.question_id, arr);
+    }
+
+    const paperGroups = new Map<
+      string,
+      {
+        key: string;
+        pyqYear: number | null;
+        pyqExam: string;
+        pyqPaper: string | null;
+        total: number;
+        published: number;
+        draft: number;
+        subjects: Set<string>;
+      }
+    >();
+
+    const subjectTree = new Map<
+      string,
+      {
+        subjectName: string;
+        examName: string;
+        totalQuestions: number;
+        chapters: Map<
+          string,
+          {
+            chapterName: string;
+            totalQuestions: number;
+            topics: Map<string, { topicId: string; topicName: string; count: number }>;
+          }
+        >;
+      }
+    >();
+
+    for (const q of qRes.data ?? []) {
+      const tIds = topicsByQuestion.get(q.id) ?? [];
+      let derivedExamName = q.pyq_exam || 'Unspecified Exam';
+
+      for (const tid of tIds) {
+        const t = topicMap.get(tid);
+        const ch = t ? chMap.get(t.chapter_id) : null;
+        const cs = ch ? csMap.get(ch.curriculum_subject_id) : null;
+        const sub = cs ? subMap.get(cs.subject_id) : null;
+        const curr = cs ? currMap.get(cs.curriculum_id) : null;
+        const ex = curr ? examMap.get(curr.exam_id) : null;
+        if (!q.pyq_exam && ex?.name) derivedExamName = ex.name;
+
+        if (sub && ch && t && ex) {
+          const sKey = `${ex.id}::${sub.name}`;
+          const sEntry = subjectTree.get(sKey) ?? {
+            subjectName: sub.name,
+            examName: ex.name,
+            totalQuestions: 0,
+            chapters: new Map(),
+          };
+          sEntry.totalQuestions += 1;
+
+          const cKey = ch.name;
+          const cEntry = sEntry.chapters.get(cKey) ?? {
+            chapterName: ch.name,
+            totalQuestions: 0,
+            topics: new Map(),
+          };
+          cEntry.totalQuestions += 1;
+
+          const tEntry = cEntry.topics.get(t.id) ?? {
+            topicId: t.id,
+            topicName: t.name,
+            count: 0,
+          };
+          tEntry.count += 1;
+          cEntry.topics.set(t.id, tEntry);
+          sEntry.chapters.set(cKey, cEntry);
+          subjectTree.set(sKey, sEntry);
+        }
+      }
+
+      const paperKey = `${q.pyq_year ?? 'UNSET'}::${derivedExamName}::${q.pyq_paper ?? ''}`;
+      const pEntry = paperGroups.get(paperKey) ?? {
+        key: paperKey,
+        pyqYear: q.pyq_year ?? null,
+        pyqExam: derivedExamName,
+        pyqPaper: q.pyq_paper ?? null,
+        total: 0,
+        published: 0,
+        draft: 0,
+        subjects: new Set<string>(),
+      };
+      pEntry.total += 1;
+      if (q.status === 'PUBLISHED' && q.is_active) pEntry.published += 1;
+      else pEntry.draft += 1;
+
+      for (const tid of tIds) {
+        const t = topicMap.get(tid);
+        const ch = t ? chMap.get(t.chapter_id) : null;
+        const cs = ch ? csMap.get(ch.curriculum_subject_id) : null;
+        const sub = cs ? subMap.get(cs.subject_id) : null;
+        if (sub?.name) pEntry.subjects.add(sub.name);
+      }
+      paperGroups.set(paperKey, pEntry);
+    }
+
+    const papers = Array.from(paperGroups.values())
+      .map((p) => ({ ...p, subjects: Array.from(p.subjects).sort() }))
+      .sort((a, b) => (b.pyqYear ?? 0) - (a.pyqYear ?? 0));
+
+    const implicitBreakdown = Array.from(subjectTree.values())
+      .map((s) => ({
+        examName: s.examName,
+        subjectName: s.subjectName,
+        totalQuestions: s.totalQuestions,
+        chapters: Array.from(s.chapters.values()).map((c) => ({
+          chapterName: c.chapterName,
+          totalQuestions: c.totalQuestions,
+          topics: Array.from(c.topics.values()),
+        })),
+      }))
+      .sort((a, b) => a.examName.localeCompare(b.examName));
+
+    return {
+      totalPyqs: (qRes.data ?? []).length,
+      papers,
+      implicitBreakdown,
+    };
+  }
+
+  async publishPyqPaper(
+    token: string,
+    body: { pyqYear?: number; pyqExam?: string; pyqPaper?: string },
+  ) {
+    await this.authorize(token);
+
+    let query = this.db
+      .from('questions')
+      .update({ status: 'PUBLISHED', is_active: true })
+      .eq('source_type', 'PREVIOUS_YEAR')
+      .is('school_id', null)
+      .neq('status', 'PUBLISHED');
+
+    if (body.pyqYear != null) query = query.eq('pyq_year', Number(body.pyqYear));
+    if (body.pyqExam?.trim()) query = query.eq('pyq_exam', body.pyqExam.trim());
+    if (body.pyqPaper !== undefined) {
+      if (body.pyqPaper?.trim()) query = query.eq('pyq_paper', body.pyqPaper.trim());
+      else query = query.is('pyq_paper', null);
+    }
+
+    const { data, error } = await query.select('id');
+    if (error) {
+      await this.failOnError(error, 'Unable to publish PYQ paper.');
+    }
+
+    return { publishedCount: data?.length ?? 0 };
+  }
+
+  private extractTextFromPdfBuffer(buf: Buffer): string {
+    const raw = buf.toString('latin1');
+    const chunks: string[] = [];
+
+    // Collect uncompressed parenthesized literals and FlateDecode streams
+    const extractPdfStrings = (content: string): string => {
+      const out: string[] = [];
+      const tjRegex = /\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj|\[((?:[^[\]]*))\]\s*TJ/g;
+      let match: RegExpExecArray | null;
+      while ((match = tjRegex.exec(content)) !== null) {
+        if (match[1] !== undefined) {
+          out.push(
+            match[1]
+              .replace(/\\n/g, '\n')
+              .replace(/\\r/g, '')
+              .replace(/\\t/g, ' ')
+              .replace(/\\([()\\])/g, '$1'),
+          );
+        } else if (match[2] !== undefined) {
+          const innerRegex = /\(([^()\\]*(?:\\.[^()\\]*)*)\)/g;
+          let innerMatch: RegExpExecArray | null;
+          let piece = '';
+          while ((innerMatch = innerRegex.exec(match[2])) !== null) {
+            piece += innerMatch[1].replace(/\\([()\\])/g, '$1');
+          }
+          if (piece) out.push(piece);
+        }
+      }
+      return out.join(' ');
+    };
+
+    const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+    let streamMatch: RegExpExecArray | null;
+    while ((streamMatch = streamRegex.exec(raw)) !== null) {
+      const streamBytes = Buffer.from(streamMatch[1], 'latin1');
+      let decoded = '';
+      try {
+        decoded = inflateSync(streamBytes).toString('latin1');
+      } catch {
+        decoded = streamMatch[1];
+      }
+      const txt = extractPdfStrings(decoded);
+      if (txt.trim()) chunks.push(txt);
+    }
+
+    if (chunks.length === 0) {
+      const direct = extractPdfStrings(raw);
+      if (direct.trim()) chunks.push(direct);
+    }
+
+    return chunks
+      .join('\n')
+      .replace(/[ \t]{2,}/g, ' ')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+
+  private parsePlainTextPyqs(
+    text: string,
+    defaults: { year?: number | null; examLabel?: string; paperLabel?: string },
+  ) {
+    const lines = text
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    let currentYear = defaults.year ?? null;
+    let currentExam = defaults.examLabel || '';
+    let currentPaper = defaults.paperLabel || '';
+
+    const extracted: any[] = [];
+    let currentBlock: string[] = [];
+    let blockMeta = {
+      year: currentYear,
+      exam: currentExam,
+      paper: currentPaper,
+    };
+
+    const qStartRe = /^(?:Q\.?\s*\d+[\).:\s]|Question\s*\d+[:.\s]|\d{1,3}[\).]\s+)/i;
+    const yearHeadingRe = /\b(19\d{2}|20[0-3]\d)\b/;
+    const paperHeadingRe =
+      /(?:JEE\s*Main|JEE\s*Advanced|NEET(?:\s*UG)?|TS\s*EAMCET|EAMCET|IIT\s*Foundation|Shift\s*\d|Session\s*\d|Paper\s*[-#]?\s*\d)/i;
+
+    const flush = () => {
+      if (currentBlock.length === 0) return;
+      const joined = currentBlock.join('\n');
+      currentBlock = [];
+
+      const cleaned = joined.replace(qStartRe, '').trim();
+      if (!cleaned) return;
+
+      const optMatch = cleaned.split(/(?:\n|\s+)(?:\(?([A-Da-d])[\).:])\s+/);
+      let qText = cleaned;
+      const opts: Record<string, string> = {};
+      if (optMatch.length >= 5) {
+        qText = optMatch[0].trim();
+        for (let i = 1; i < optMatch.length - 1; i += 2) {
+          const letter = String(optMatch[i]).toUpperCase();
+          const val = String(optMatch[i + 1] ?? '').trim();
+          if (['A', 'B', 'C', 'D'].includes(letter)) {
+            opts[letter] = val.split(/(?:\n|\s+)(?:Ans(?:wer)?|Explanation|Sol(?:ution)?)\s*[:.-]/i)[0].trim();
+          }
+        }
+      }
+
+      const ansMatch = joined.match(/(?:Ans(?:wer)?|Correct)\s*[:.-]\s*([^\n]+)/i);
+      const expMatch = joined.match(/(?:Explanation|Sol(?:ution)?)\s*[:.-]\s*([\s\S]+)$/i);
+      const rawAns = ansMatch?.[1]?.trim() ?? '';
+      const optionKeys = ['A', 'B', 'C', 'D'].filter((k) => Boolean(opts[k]));
+      const ansLetters = rawAns
+        .toUpperCase()
+        .replace(/[^A-D,]/g, '')
+        .split(',')
+        .filter(Boolean);
+
+      const isChoice = optionKeys.length >= 2;
+      extracted.push({
+        pyq_year: blockMeta.year,
+        pyq_exam: blockMeta.exam || undefined,
+        pyq_paper: blockMeta.paper || undefined,
+        question_text: qText.replace(/\s+/g, ' ').trim(),
+        question_type: isChoice
+          ? ansLetters.length > 1
+            ? 'MULTIPLE_CHOICE'
+            : 'SINGLE_CHOICE'
+          : 'NUMERICAL',
+        difficulty: 'MEDIUM',
+        option_a: opts.A ?? '',
+        option_b: opts.B ?? '',
+        option_c: opts.C ?? '',
+        option_d: opts.D ?? '',
+        correct_options: isChoice ? ansLetters.join(',') || 'A' : '',
+        answer_text: isChoice ? '' : rawAns || '',
+        explanation: expMatch?.[1]?.trim() ?? '',
+      });
+    };
+
+    for (const line of lines) {
+      if (!qStartRe.test(line) && paperHeadingRe.test(line) && line.length < 120) {
+        flush();
+        const ym = line.match(yearHeadingRe);
+        if (ym) currentYear = Number(ym[1]);
+        currentPaper = line;
+        continue;
+      }
+
+      if (qStartRe.test(line)) {
+        flush();
+        blockMeta = {
+          year: currentYear,
+          exam: currentExam,
+          paper: currentPaper,
+        };
+      }
+      currentBlock.push(line);
+    }
+    flush();
+
+    return extracted;
+  }
+
+  async extractPyqMedia(
+    token: string,
+    body: {
+      examCode?: string;
+      defaultYear?: number;
+      defaultExamLabel?: string;
+      defaultPaperLabel?: string;
+      files: Array<{
+        fileName: string;
+        mimeType: string;
+        base64Data: string;
+      }>;
+    },
+  ) {
+    await this.authorize(token);
+
+    const files = Array.isArray(body?.files) ? body.files : [];
+    if (files.length === 0) {
+      throw new BadRequestException('Please upload at least one PDF or image file.');
+    }
+
+    // Load syllabus hierarchy hints so extracted PYQs map automatically to Subject -> Chapter -> Topic
+    const indexRows = await this.getTopicIndex(token);
+    const examCode = body.examCode?.trim().toUpperCase();
+    const filteredTopics = (indexRows ?? []).filter(
+      (r: any) => !examCode || String(r.exam_code).toUpperCase() === examCode,
+    );
+
+    const uniquePaths = Array.from(
+      new Set(
+        filteredTopics
+          .slice(0, 250)
+          .map((t: any) => `${t.subject_name} > ${t.chapter_name} > ${t.topic_name}`),
+      ),
+    );
+
+    const geminiKey =
+      process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_API_KEY?.trim();
+    const openaiKey = process.env.OPENAI_API_KEY?.trim();
+
+    const promptText = `You are an academic document extractor converting uploaded Previous Year Question (PYQ) papers (PDFs or page images) into structured JSON.
+
+IMPORTANT RULES:
+1. Extract ONLY real questions visibly present in the uploaded document(s)/image(s). Do NOT invent or generate extra questions.
+2. A single PDF or image set may contain MULTIPLE exam papers or years (e.g., 2024 Jan Shift 1, 2023 April Shift 2, 2022, etc.). Watch section headers and question tags closely, and assign the exact pyq_year (integer), pyq_exam (e.g. "${body.defaultExamLabel || examCode || 'Exam'}"), and pyq_paper (shift/paper label if shown, else "${body.defaultPaperLabel || ''}") to EACH question. Fallback year if unspecified: ${body.defaultYear ?? 'null'}.
+3. For each question, return:
+   - pyq_year: integer or null
+   - pyq_exam: string
+   - pyq_paper: string
+   - subject: string (match one from syllabus below if possible)
+   - chapter: string (match one from syllabus below if possible)
+   - topic: string (match one from syllabus below if possible)
+   - question_text: clean plain text / math notation
+   - question_type: "SINGLE_CHOICE" | "MULTIPLE_CHOICE" | "NUMERICAL" | "TRUE_FALSE"
+   - difficulty: "EASY" | "MEDIUM" | "HARD"
+   - option_a, option_b, option_c, option_d: strings (empty for NUMERICAL)
+   - correct_options: e.g. "A" or "A,C" (for choice questions)
+   - answer_text: string (for NUMERICAL or TRUE_FALSE)
+   - explanation: string (if solution/hint appears in document, else "")
+   - marks: number (default 4)
+   - negative_marks: number (default 1)
+
+AVAILABLE SYLLABUS TOPICS FOR AUTO-MAPPING:
+${uniquePaths.length > 0 ? uniquePaths.join('\n') : 'Map subject, chapter, and topic clearly from question content.'}
+
+Return STRICT JSON with shape:
+{
+  "papersDetected": ["string summary of each paper/year found"],
+  "questions": [ ... ]
+}`;
+
+    const parseJsonFromLlm = (rawText: string) => {
+      const cleaned = rawText
+        .trim()
+        .replace(/^```json\s*/i, '')
+        .replace(/^```\s*/i, '')
+        .replace(/```$/i, '')
+        .trim();
+      const parsed = JSON.parse(cleaned);
+      const qs = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed?.questions)
+          ? parsed.questions
+          : [];
+      const papersDetected = Array.isArray(parsed?.papersDetected)
+        ? parsed.papersDetected.map((s: any) => String(s))
+        : [];
+      return { papersDetected, questions: qs };
+    };
+
+    if (geminiKey) {
+      try {
+        const ai = new GoogleGenAI({ apiKey: geminiKey });
+        const modelName = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+        const parts: any[] = files.map((f) => ({
+          inlineData: {
+            mimeType: f.mimeType || 'application/pdf',
+            data: f.base64Data,
+          },
+        }));
+        parts.push({ text: promptText });
+
+        const response = await ai.models.generateContent({
+          model: modelName,
+          contents: parts,
+          config: {
+            responseMimeType: 'application/json',
+          },
+        });
+
+        const textOut = response.text ?? '';
+        const { papersDetected, questions } = parseJsonFromLlm(textOut);
+        if (questions.length > 0) {
+          return {
+            extractor: 'gemini',
+            papersDetected,
+            questions,
+          };
+        }
+      } catch (err: any) {
+        console.warn('Gemini PYQ extraction failed, trying fallback:', err?.message);
+      }
+    }
+
+    // Extract selectable text from any PDF files for OpenAI / deterministic parser
+    const pdfTexts: string[] = [];
+    const imageFiles = files.filter((f) =>
+      String(f.mimeType ?? '').toLowerCase().startsWith('image/'),
+    );
+    const pdfFiles = files.filter(
+      (f) =>
+        String(f.mimeType ?? '').toLowerCase().includes('pdf') ||
+        f.fileName.toLowerCase().endsWith('.pdf'),
+    );
+
+    for (const pf of pdfFiles) {
+      const buf = Buffer.from(pf.base64Data, 'base64');
+      const extracted = this.extractTextFromPdfBuffer(buf);
+      if (extracted) pdfTexts.push(`--- FILE: ${pf.fileName} ---\n${extracted}`);
+    }
+
+    if (openaiKey && (imageFiles.length > 0 || pdfTexts.length > 0)) {
+      try {
+        const client = new OpenAI({ apiKey: openaiKey });
+        const content: any[] = [{ type: 'text', text: promptText }];
+
+        if (pdfTexts.length > 0) {
+          content.push({
+            type: 'text',
+            text: `EXTRACTED PDF TEXT:\n${pdfTexts.join('\n\n').slice(0, 90000)}`,
+          });
+        }
+        for (const img of imageFiles.slice(0, 12)) {
+          content.push({
+            type: 'image_url',
+            image_url: {
+              url: `data:${img.mimeType};base64,${img.base64Data}`,
+            },
+          });
+        }
+
+        const res = await client.chat.completions.create({
+          model: process.env.OPENAI_VISION_MODEL || 'gpt-4o-mini',
+          response_format: { type: 'json_object' },
+          messages: [{ role: 'user', content }],
+        });
+
+        const rawOut = res.choices?.[0]?.message?.content ?? '{}';
+        const { papersDetected, questions } = parseJsonFromLlm(rawOut);
+        if (questions.length > 0) {
+          return {
+            extractor: 'openai',
+            papersDetected,
+            questions,
+          };
+        }
+      } catch (err: any) {
+        console.warn('OpenAI PYQ extraction failed:', err?.message);
+      }
+    }
+
+    if (pdfTexts.length > 0) {
+      const parsed = this.parsePlainTextPyqs(pdfTexts.join('\n\n'), {
+        year: body.defaultYear ?? null,
+        examLabel: body.defaultExamLabel || examCode || '',
+        paperLabel: body.defaultPaperLabel || '',
+      });
+      if (parsed.length > 0) {
+        const papersDetected = Array.from(
+          new Set(
+            parsed.map(
+              (q) =>
+                `${q.pyq_exam || 'PYQ'} ${q.pyq_year ?? ''}${q.pyq_paper ? ` (${q.pyq_paper})` : ''}`.trim(),
+            ),
+          ),
+        );
+        return {
+          extractor: 'pdf-text',
+          papersDetected,
+          questions: parsed,
+        };
+      }
+    }
+
+    throw new BadRequestException(
+      imageFiles.length > 0 || pdfFiles.length > 0
+        ? 'Could not extract questions automatically from the uploaded PDF/images. For scanned PDFs or image papers, ensure GEMINI_API_KEY (recommended for multi-paper PDFs) or OPENAI_API_KEY is configured in apps/api/.env, or upload structured Excel/CSV/Word files.'
+        : 'Unsupported media format.',
+    );
+  }
+
   async bulkImportSyllabus(
     token: string,
     rows: Array<{
@@ -1634,8 +2639,8 @@ const questionId = question.id;
     if (!Array.isArray(rows) || rows.length === 0) {
       throw new BadRequestException('No syllabus rows provided for import.');
     }
-    if (rows.length > 1000) {
-      throw new BadRequestException('Maximum 1,000 syllabus rows per import.');
+    if (rows.length > 10000) {
+      throw new BadRequestException('Maximum 10,000 syllabus rows per import batch.');
     }
 
     const [
@@ -1762,10 +2767,16 @@ const questionId = question.id;
           c.exam_id === exam.id && normalize(c.name) === normalize(curriculumName),
       );
       if (!curriculum) {
+        const academicLevelId = await this.resolveAcademicLevelIdForCurriculum(
+          exam.id,
+          curriculumName,
+          row.grade_name || row.grade_code,
+        );
         const { data: createdCurr, error } = await this.db
           .from('curricula')
           .insert({
             exam_id: exam.id,
+            academic_level_id: academicLevelId,
             name: curriculumName,
             is_active: true,
           })
@@ -1773,7 +2784,7 @@ const questionId = question.id;
           .single();
         if (error || !createdCurr) {
           throw new BadRequestException(
-            `Row ${i + 2}: Unable to create curriculum "${curriculumName}".`,
+            `Row ${i + 2}: Unable to create curriculum "${curriculumName}": ${error?.message ?? 'Database error'}`,
           );
         }
         curriculum = createdCurr;
@@ -1833,23 +2844,47 @@ const questionId = question.id;
               normalize(s.name) === normalize(subjectName)),
         );
         if (!subject) {
-          const { data: createdSub, error: subErr } = await this.db
+          const codeTakenGlobally = subjects.some(
+            (s: any) => normalize(s.code) === normalize(subCode),
+          );
+          let candidateCode = codeTakenGlobally
+            ? `${toCode(exam.code, 10)}_${subCode}`.slice(0, 32)
+            : subCode;
+          if (subjects.some((s: any) => normalize(s.code) === normalize(candidateCode))) {
+            candidateCode = `${candidateCode.slice(0, 24)}_${exam.id.slice(0, 6).toUpperCase()}`;
+          }
+
+          let subInsertRes = await this.db
             .from('subjects')
             .insert({
               exam_id: exam.id,
               name: subjectName,
-              code: subCode,
-              display_order: subjects.filter((s: any) => s.exam_id === exam.id).length + 1,
+              code: candidateCode,
               is_active: true,
             })
             .select('id, exam_id, name, code')
             .single();
-          if (subErr || !createdSub) {
+
+          if (subInsertRes.error?.code === '23505') {
+            const fallbackCode = `${toCode(exam.code, 8)}_${subCode.slice(0, 12)}_${Date.now().toString(36).toUpperCase().slice(-4)}`;
+            subInsertRes = await this.db
+              .from('subjects')
+              .insert({
+                exam_id: exam.id,
+                name: subjectName,
+                code: fallbackCode,
+                is_active: true,
+              })
+              .select('id, exam_id, name, code')
+              .single();
+          }
+
+          if (subInsertRes.error || !subInsertRes.data) {
             throw new BadRequestException(
-              `Row ${i + 2}: Unable to create subject "${subjectName}".`,
+              `Row ${i + 2}: Unable to create subject "${subjectName}": ${subInsertRes.error?.message ?? 'Database error'}`,
             );
           }
-          subject = createdSub;
+          subject = subInsertRes.data;
           subjects.push(subject);
           stats.createdSubjects += 1;
         }
@@ -1873,7 +2908,7 @@ const questionId = question.id;
             .single();
           if (csErr || !createdCs) {
             throw new BadRequestException(
-              `Row ${i + 2}: Unable to map subject "${subjectName}" to "${grade.name}".`,
+              `Row ${i + 2}: Unable to map subject "${subjectName}" to "${grade.name}": ${csErr?.message ?? 'Database error'}`,
             );
           }
           cs = createdCs;
@@ -1905,7 +2940,7 @@ const questionId = question.id;
             .single();
           if (chErr || !createdCh) {
             throw new BadRequestException(
-              `Row ${i + 2}: Unable to create chapter "${chapterName}".`,
+              `Row ${i + 2}: Unable to create chapter "${chapterName}": ${chErr?.message ?? 'Database error'}`,
             );
           }
           chapter = createdCh;
@@ -1935,13 +2970,16 @@ const questionId = question.id;
             })
             .select('id, chapter_id, name, sequence')
             .single();
-          if (topErr || !createdTopic) {
+          if (topErr?.code === '23505') {
+            stats.skippedExistingTopics += 1;
+          } else if (topErr || !createdTopic) {
             throw new BadRequestException(
-              `Row ${i + 2}: Unable to create topic "${topicName}".`,
+              `Row ${i + 2}: Unable to create topic "${topicName}": ${topErr?.message ?? 'Database error'}`,
             );
+          } else {
+            topics.push(createdTopic);
+            stats.createdTopics += 1;
           }
-          topics.push(createdTopic);
-          stats.createdTopics += 1;
         }
 
         stats.processed += 1;

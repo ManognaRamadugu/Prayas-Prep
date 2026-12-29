@@ -432,8 +432,14 @@ export default function PortalProfilePage({
                           "Not selected"}
                       </span>
                     </p>
-                    {data.studentContext.schoolStudent && (
+                    {data.studentContext.schoolStudent ? (
                       <>
+                        <p>
+                          Account Type:{" "}
+                          <span className="font-semibold text-slate-800">
+                            School Student
+                          </span>
+                        </p>
                         <p>
                           School:{" "}
                           <span className="font-semibold text-slate-800">
@@ -455,6 +461,13 @@ export default function PortalProfilePage({
                           </span>
                         </p>
                       </>
+                    ) : (
+                      <p>
+                        Account Type:{" "}
+                        <span className="font-semibold text-emerald-700">
+                          Individual Learner
+                        </span>
+                      </p>
                     )}
                   </div>
                   <Link

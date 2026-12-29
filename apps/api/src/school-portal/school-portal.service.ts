@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { SupabaseAdminService } from '../common/supabase-admin.service';
 import { resolveFilteredTopicIds } from '../common/syllabus-filter.helper';
+import { NotificationsService } from '../notifications/notifications.service';
 
 export type SchoolQuestionInput = {
   question_text: string;
@@ -26,7 +27,10 @@ export type SchoolQuestionInput = {
 
 @Injectable()
 export class SchoolPortalService {
-  constructor(private readonly supa: SupabaseAdminService) {}
+  constructor(
+    private readonly supa: SupabaseAdminService,
+    private readonly notifications: NotificationsService,
+  ) {}
 
   private get db() {
     return this.supa.db;
@@ -696,6 +700,18 @@ export class SchoolPortalService {
             })),
           );
         if (assignErr) throw assignErr;
+
+        if (test.is_active) {
+          this.notifications
+            .notifySchoolTestPublished({
+              testId: test.id,
+              testName: test.name,
+              testType: test.test_type,
+              schoolId,
+              assignments,
+            })
+            .catch(() => {});
+        }
       }
 
       return test;
@@ -861,6 +877,32 @@ export class SchoolPortalService {
       if (error) {
         throw new InternalServerErrorException('Unable to update test.');
       }
+    }
+
+    const [{ data: updatedTest }, { data: currentAssignments }] = await Promise.all([
+      this.db
+        .from('tests')
+        .select('id, name, test_type, is_active')
+        .eq('id', testId)
+        .eq('school_id', schoolId)
+        .maybeSingle(),
+      this.db
+        .from('test_assignments')
+        .select('class_name, section')
+        .eq('test_id', testId)
+        .eq('school_id', schoolId),
+    ]);
+
+    if (updatedTest?.is_active && currentAssignments && currentAssignments.length > 0) {
+      this.notifications
+        .notifySchoolTestPublished({
+          testId: updatedTest.id,
+          testName: updatedTest.name,
+          testType: updatedTest.test_type,
+          schoolId,
+          assignments: currentAssignments,
+        })
+        .catch(() => {});
     }
 
     return { id: testId, updated: true };

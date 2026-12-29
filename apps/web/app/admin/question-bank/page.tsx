@@ -15,21 +15,54 @@ import {
   ShieldCheck,
   Filter,
   RotateCcw,
+  ChevronLeft,
+  ChevronRight,
+  X,
+  AlertTriangle,
+  Sparkles,
+  BookOpen,
+  XCircle,
+  ExternalLink,
+  Check,
+  Layers,
 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
+
+type QuestionOption = {
+  id: string;
+  option_text: string;
+  option_order: number;
+  is_correct: boolean;
+};
+
+type QuestionAnswer = {
+  id: string;
+  answer_text: string;
+};
 
 type Question = {
   id: string;
   school_id: string | null;
   question_text: string;
-  question_type: string;
-  difficulty: string;
+  question_type: "SINGLE_CHOICE" | "MULTIPLE_CHOICE" | "NUMERICAL" | "TRUE_FALSE";
+  difficulty: "EASY" | "MEDIUM" | "HARD";
   marks: number;
+  negative_marks?: number;
+  explanation?: string | null;
+  hint?: string | null;
+  version?: number;
   status: string;
   source_type: string;
+  pyq_year?: number | null;
+  pyq_exam?: string | null;
+  pyq_paper?: string | null;
   tags?: string[];
   created_at: string;
+  reviewed_at?: string | null;
+  published_at?: string | null;
   question_topics?: Array<{ topic_id: string }>;
+  question_options?: QuestionOption[];
+  question_answers?: QuestionAnswer[];
 };
 
 type TopicIndexItem = {
@@ -50,13 +83,57 @@ type TopicIndexItem = {
 };
 
 const statusStyle: Record<string, string> = {
-  DRAFT: "bg-slate-100 text-slate-700",
-  PENDING_REVIEW: "bg-amber-100 text-amber-700",
-  APPROVED: "bg-blue-100 text-blue-700",
-  PUBLISHED: "bg-green-100 text-green-700",
-  REJECTED: "bg-red-100 text-red-700",
-  ARCHIVED: "bg-gray-200 text-gray-600",
+  DRAFT: "bg-slate-100 text-slate-700 border-slate-200",
+  PENDING_REVIEW: "bg-amber-50 text-amber-800 border-amber-200",
+  APPROVED: "bg-blue-50 text-blue-800 border-blue-200",
+  PUBLISHED: "bg-emerald-50 text-emerald-800 border-emerald-200",
+  REJECTED: "bg-rose-50 text-rose-800 border-rose-200",
+  ARCHIVED: "bg-slate-200/70 text-slate-600 border-slate-300",
 };
+
+const difficultyStyle: Record<string, string> = {
+  EASY: "bg-emerald-50 text-emerald-700 border-emerald-200",
+  MEDIUM: "bg-amber-50 text-amber-700 border-amber-200",
+  HARD: "bg-rose-50 text-rose-700 border-rose-200",
+};
+
+const LETTERS = ["A", "B", "C", "D", "E", "F"];
+
+function getQualitySummary(q: Question) {
+  const options = q.question_options ?? [];
+  const correctOptions = options.filter((o) => o.is_correct);
+  const hasAnswerText = Boolean(q.question_answers?.[0]?.answer_text?.trim());
+  const hasStem = Boolean(q.question_text?.trim());
+  const hasTopics = (q.question_topics?.length ?? 0) > 0;
+  const hasExplanation = Boolean(q.explanation?.trim());
+
+  let answerValid = false;
+  let answerNote = "";
+  if (q.question_type === "NUMERICAL") {
+    answerValid = hasAnswerText;
+    answerNote = answerValid ? "Numerical answer set" : "Missing numerical answer";
+  } else if (q.question_type === "MULTIPLE_CHOICE") {
+    answerValid = options.length >= 2 && correctOptions.length >= 1;
+    answerNote = answerValid
+      ? `${correctOptions.length} of ${options.length} options marked correct`
+      : "Requires >= 2 options and >= 1 correct answer";
+  } else {
+    answerValid = options.length >= 2 && correctOptions.length === 1;
+    answerNote = answerValid
+      ? `Option ${LETTERS[options.findIndex((o) => o.is_correct)] ?? "?"} marked correct`
+      : "Requires >= 2 options and exactly 1 correct answer";
+  }
+
+  const ready = hasStem && answerValid && hasTopics;
+  return {
+    hasStem,
+    answerValid,
+    answerNote,
+    hasTopics,
+    hasExplanation,
+    ready,
+  };
+}
 
 export default function QuestionBankPage() {
   const [questions, setQuestions] = useState<Question[]>([]);
@@ -78,8 +155,14 @@ export default function QuestionBankPage() {
   const [chapterId, setChapterId] = useState("");
   const [topicId, setTopicId] = useState("");
 
+  // Selection & Review Inspector state
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [inspectorId, setInspectorId] = useState<string | null>(null);
+  const [reviewComment, setReviewComment] = useState("");
+
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
 
@@ -178,7 +261,7 @@ export default function QuestionBankPage() {
     for (const item of topicIndex) {
       map.set(
         item.topic_id,
-        `${item.exam_code} · ${item.grade_name} · ${item.subject_name} → ${item.topic_name}`
+        `${item.exam_code} · ${item.grade_name} · ${item.subject_name} → ${item.chapter_name} → ${item.topic_name}`
       );
     }
     return map;
@@ -207,7 +290,11 @@ export default function QuestionBankPage() {
         `/cms/questions?${params.toString()}`
       );
 
-      setQuestions(Array.isArray(result) ? result : []);
+      const nextList = Array.isArray(result) ? result : [];
+      setQuestions(nextList);
+      setSelectedIds((prev) =>
+        prev.filter((id) => nextList.some((q) => q.id === id))
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong.");
     } finally {
@@ -265,8 +352,17 @@ export default function QuestionBankPage() {
     id: string,
     path: string,
     body?: Record<string, unknown>,
-    successLabel?: string
+    successLabel?: string,
+    advanceNext = false
   ) {
+    const nextCandidate =
+      advanceNext && inspectorId === id
+        ? (() => {
+            const idx = questions.findIndex((q) => q.id === id);
+            return questions[idx + 1]?.id ?? questions[idx - 1]?.id ?? null;
+          })()
+        : undefined;
+
     setBusyId(id);
     setError("");
     setMessage("");
@@ -276,7 +372,11 @@ export default function QuestionBankPage() {
         ...(body ? { body: JSON.stringify(body) } : {}),
       });
       if (successLabel) setMessage(successLabel);
+      setReviewComment("");
       await loadQuestions();
+      if (advanceNext && nextCandidate !== undefined) {
+        setInspectorId(nextCandidate);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Action failed.");
     } finally {
@@ -284,29 +384,116 @@ export default function QuestionBankPage() {
     }
   }
 
+  async function runBulkAction(
+    action:
+      | "SUBMIT_REVIEW"
+      | "APPROVE"
+      | "PUBLISH"
+      | "RETURN_DRAFT"
+      | "REJECT"
+      | "ARCHIVE",
+    idsToUpdate = selectedIds,
+    label?: string
+  ) {
+    if (!idsToUpdate.length) return;
+    setBulkBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      const res = await apiFetch<{
+        requested: number;
+        updated: number;
+        skipped: number;
+      }>("/cms/questions/bulk-action", {
+        method: "POST",
+        body: JSON.stringify({
+          ids: idsToUpdate,
+          action,
+          comments: reviewComment.trim() || undefined,
+        }),
+      });
+      setMessage(
+        `${label || action}: ${res.updated} question(s) updated${
+          res.skipped > 0 ? ` (${res.skipped} skipped due to current status)` : ""
+        }.`
+      );
+      setSelectedIds([]);
+      setReviewComment("");
+      await loadQuestions();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Bulk action failed.");
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
+  const inspectorIndex = useMemo(
+    () => questions.findIndex((q) => q.id === inspectorId),
+    [questions, inspectorId]
+  );
+  const inspectedQuestion =
+    inspectorIndex >= 0 ? questions[inspectorIndex] : null;
+
+  useEffect(() => {
+    if (!inspectorId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        document.activeElement?.tagName === "TEXTAREA" ||
+        document.activeElement?.tagName === "INPUT"
+      ) {
+        return;
+      }
+      if (e.key === "Escape") {
+        setInspectorId(null);
+      } else if (e.key === "ArrowRight" && inspectorIndex < questions.length - 1) {
+        setInspectorId(questions[inspectorIndex + 1].id);
+        setReviewComment("");
+      } else if (e.key === "ArrowLeft" && inspectorIndex > 0) {
+        setInspectorId(questions[inspectorIndex - 1].id);
+        setReviewComment("");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [inspectorId, inspectorIndex, questions]);
+
   const counts = {
     total: questions.length,
     drafts: questions.filter((q) => q.status === "DRAFT").length,
     pending: questions.filter((q) => q.status === "PENDING_REVIEW").length,
+    approved: questions.filter((q) => q.status === "APPROVED").length,
     published: questions.filter((q) => q.status === "PUBLISHED").length,
   };
+
+  const allVisibleSelected =
+    questions.length > 0 && selectedIds.length === questions.length;
 
   const selectClass =
     "rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 outline-none focus:border-blue-500";
 
+  const statusTabs = [
+    { label: "All Questions", value: "" },
+    { label: "Pending Review", value: "PENDING_REVIEW" },
+    { label: "Drafts", value: "DRAFT" },
+    { label: "Approved", value: "APPROVED" },
+    { label: "Published (Live)", value: "PUBLISHED" },
+    { label: "Rejected", value: "REJECTED" },
+    { label: "Archived", value: "ARCHIVED" },
+  ];
+
   return (
-    <div className="mx-auto max-w-7xl space-y-7">
+    <div className="mx-auto max-w-7xl space-y-6 pb-12">
       <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
         <div>
           <p className="text-sm font-medium text-blue-700">
             SUPER ADMIN / LEARNING
           </p>
           <h1 className="mt-1 text-3xl font-bold text-slate-900">
-            Master Question Bank
+            Master Question Bank &amp; Review Console
           </h1>
           <p className="mt-2 text-sm text-slate-500">
-            Manage, filter, review, and publish the central question collection
-            shared across schools.
+            Inspect answers, verify syllabus links, review drafts, and publish
+            questions live across all school and student portals.
           </p>
         </div>
 
@@ -329,22 +516,45 @@ export default function QuestionBankPage() {
         </div>
       </div>
 
+      {/* Summary KPI cards */}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {[
-          { label: "Matching questions", value: counts.total, icon: FileQuestion },
-          { label: "Drafts", value: counts.drafts, icon: Clock },
-          { label: "Pending review", value: counts.pending, icon: RefreshCw },
-          { label: "Published", value: counts.published, icon: CheckCircle2 },
+          {
+            label: "Matching Questions",
+            value: counts.total,
+            icon: FileQuestion,
+            tone: "text-blue-600 bg-blue-50",
+          },
+          {
+            label: "Drafts",
+            value: counts.drafts,
+            icon: Clock,
+            tone: "text-slate-600 bg-slate-100",
+          },
+          {
+            label: "Pending Review",
+            value: counts.pending,
+            icon: RefreshCw,
+            tone: "text-amber-600 bg-amber-50",
+          },
+          {
+            label: "Published (Live)",
+            value: counts.published,
+            icon: CheckCircle2,
+            tone: "text-emerald-600 bg-emerald-50",
+          },
         ].map((item) => {
           const Icon = item.icon;
           return (
             <div
               key={item.label}
-              className="rounded-2xl border bg-white p-5 shadow-sm"
+              className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
             >
               <div className="flex items-center justify-between">
-                <p className="text-sm text-slate-500">{item.label}</p>
-                <Icon size={20} className="text-blue-600" />
+                <p className="text-sm font-medium text-slate-500">{item.label}</p>
+                <span className={`rounded-xl p-2 ${item.tone}`}>
+                  <Icon size={18} />
+                </span>
               </div>
               <p className="mt-3 text-3xl font-bold text-slate-900">
                 {item.value}
@@ -354,7 +564,28 @@ export default function QuestionBankPage() {
         })}
       </div>
 
-      <section className="rounded-2xl border bg-white p-5 shadow-sm space-y-4">
+      {/* Status Queue Tabs */}
+      <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-slate-200 bg-white p-2 shadow-sm">
+        {statusTabs.map((tab) => {
+          const active = status === tab.value;
+          return (
+            <button
+              key={tab.label}
+              type="button"
+              onClick={() => setStatus(tab.value)}
+              className={`rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+                active
+                  ? "bg-blue-700 text-white shadow-sm"
+                  : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+              }`}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
+      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
         {/* Search & reset bar */}
         <div className="flex flex-col gap-3 md:flex-row">
           <div className="relative flex-1">
@@ -505,21 +736,7 @@ export default function QuestionBankPage() {
         </div>
 
         {/* Question attribute filters */}
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-          <select
-            value={status}
-            onChange={(e) => setStatus(e.target.value)}
-            className={selectClass}
-          >
-            <option value="">All Statuses</option>
-            <option value="DRAFT">Draft</option>
-            <option value="PENDING_REVIEW">Pending Review</option>
-            <option value="APPROVED">Approved</option>
-            <option value="PUBLISHED">Published</option>
-            <option value="REJECTED">Rejected</option>
-            <option value="ARCHIVED">Archived</option>
-          </select>
-
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <select
             value={questionType}
             onChange={(e) => setQuestionType(e.target.value)}
@@ -567,13 +784,98 @@ export default function QuestionBankPage() {
         </div>
 
         {error && (
-          <div className="rounded-xl bg-red-50 p-4 text-sm text-red-700">
+          <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
             {error}
           </div>
         )}
         {message && (
-          <div className="rounded-xl bg-emerald-50 p-4 text-sm text-emerald-700">
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-700">
             {message}
+          </div>
+        )}
+
+        {/* Selection & Bulk Review Bar */}
+        {!loading && questions.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
+            <label className="inline-flex cursor-pointer items-center gap-2.5 text-xs font-semibold text-slate-700">
+              <input
+                type="checkbox"
+                checked={allVisibleSelected}
+                onChange={(e) =>
+                  setSelectedIds(
+                    e.target.checked ? questions.map((q) => q.id) : []
+                  )
+                }
+                className="h-4 w-4 accent-blue-700"
+              />
+              {selectedIds.length > 0
+                ? `${selectedIds.length} of ${questions.length} selected`
+                : `Select all ${questions.length} visible questions`}
+            </label>
+
+            {selectedIds.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={bulkBusy}
+                  onClick={() =>
+                    void runBulkAction(
+                      "SUBMIT_REVIEW",
+                      selectedIds,
+                      "Submitted for review"
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+                >
+                  <Send size={13} /> Submit for Review
+                </button>
+                <button
+                  type="button"
+                  disabled={bulkBusy}
+                  onClick={() =>
+                    void runBulkAction("APPROVE", selectedIds, "Approved")
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-50"
+                >
+                  <ShieldCheck size={13} /> Approve
+                </button>
+                <button
+                  type="button"
+                  disabled={bulkBusy}
+                  onClick={() =>
+                    void runBulkAction(
+                      "PUBLISH",
+                      selectedIds,
+                      "Published live"
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  <CheckCircle2 size={13} /> Publish Live
+                </button>
+                <button
+                  type="button"
+                  disabled={bulkBusy}
+                  onClick={() =>
+                    void runBulkAction("ARCHIVE", selectedIds, "Archived")
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                >
+                  <Archive size={13} /> Archive
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedIds([])}
+                  className="px-2 text-xs font-medium text-slate-500 hover:text-slate-800"
+                >
+                  Clear
+                </button>
+              </div>
+            ) : (
+              <p className="text-xs text-slate-500">
+                Tip: Click <strong>Inspect &amp; Review</strong> on any card to verify options, answer key, and explanation step by step.
+              </p>
+            )}
           </div>
         )}
 
@@ -590,89 +892,192 @@ export default function QuestionBankPage() {
             </p>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[900px] text-left text-sm">
-              <thead className="border-b bg-slate-50 text-xs uppercase text-slate-500">
-                <tr>
-                  <th className="px-4 py-3">Question</th>
-                  <th className="px-4 py-3">Type</th>
-                  <th className="px-4 py-3">Difficulty</th>
-                  <th className="px-4 py-3">Source</th>
-                  <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y">
-                {questions.map((question) => {
-                  const busy = busyId === question.id;
-                  const topicLabels = (question.question_topics ?? [])
-                    .map((t) => topicLabelMap.get(t.topic_id))
-                    .filter(Boolean);
+          <div className="space-y-3">
+            {questions.map((question, idx) => {
+              const busy = busyId === question.id;
+              const checked = selectedIds.includes(question.id);
+              const quality = getQualitySummary(question);
+              const topicLabels = (question.question_topics ?? [])
+                .map((t) => topicLabelMap.get(t.topic_id))
+                .filter(Boolean) as string[];
+              const opts = question.question_options ?? [];
+              const numAnswer = question.question_answers?.[0]?.answer_text;
 
-                  return (
-                    <tr key={question.id} className="hover:bg-slate-50">
-                      <td className="max-w-md px-4 py-4">
-                        <Link
-                          href={`/admin/question-bank/${question.id}`}
-                          className="line-clamp-2 font-medium text-slate-800 hover:text-blue-700 hover:underline"
-                        >
-                          {question.question_text}
-                        </Link>
-                        {topicLabels.length > 0 && (
-                          <p className="mt-1 text-xs text-slate-500">
-                            {topicLabels.slice(0, 2).join(" | ")}
+              return (
+                <article
+                  key={question.id}
+                  className={`rounded-2xl border p-4 transition ${
+                    checked
+                      ? "border-blue-400 bg-blue-50/30"
+                      : inspectorId === question.id
+                        ? "border-blue-500 bg-blue-50/20 shadow-sm"
+                        : "border-slate-200 bg-white hover:border-slate-300 hover:shadow-sm"
+                  }`}
+                >
+                  <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+                    {/* Left: Checkbox + Question + Inline Options/Answer */}
+                    <div className="flex min-w-0 flex-1 items-start gap-3">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) =>
+                          setSelectedIds((prev) =>
+                            e.target.checked
+                              ? [...prev, question.id]
+                              : prev.filter((id) => id !== question.id)
+                          )
+                        }
+                        className="mt-1 h-4 w-4 shrink-0 accent-blue-700"
+                        aria-label={`Select question ${idx + 1}`}
+                      />
+
+                      <div className="min-w-0 flex-1 space-y-2.5">
+                        {/* Metadata Badges Row */}
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+                          <span className="rounded-md bg-slate-100 px-2 py-0.5 text-slate-600">
+                            #{idx + 1}
+                          </span>
+                          <span
+                            className={`rounded-full border px-2.5 py-0.5 ${
+                              statusStyle[question.status] ||
+                              "bg-slate-100 text-slate-700 border-slate-200"
+                            }`}
+                          >
+                            {question.status.replaceAll("_", " ")}
+                          </span>
+                          <span
+                            className={`rounded-md border px-2 py-0.5 ${
+                              difficultyStyle[question.difficulty] ||
+                              "bg-slate-100 text-slate-700 border-slate-200"
+                            }`}
+                          >
+                            {question.difficulty}
+                          </span>
+                          <span className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-slate-700">
+                            {question.question_type.replaceAll("_", " ")}
+                          </span>
+                          <span className="rounded-md bg-slate-100 px-2 py-0.5 text-slate-700">
+                            +{question.marks} / -{question.negative_marks ?? 0}
+                          </span>
+                          <span
+                            className={`rounded-md px-2 py-0.5 ${
+                              question.school_id
+                                ? "bg-indigo-50 text-indigo-700"
+                                : "bg-blue-50 text-blue-700"
+                            }`}
+                          >
+                            {question.school_id ? "School" : "Master Bank"}
+                          </span>
+                          {question.source_type === "PREVIOUS_YEAR" &&
+                            question.pyq_year && (
+                              <span className="rounded-md bg-purple-50 px-2 py-0.5 text-purple-700">
+                                PYQ · {question.pyq_exam || ""} {question.pyq_year}
+                              </span>
+                            )}
+                          {!quality.hasExplanation && (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-0.5 text-amber-700">
+                              <AlertTriangle size={11} /> No Explanation
+                            </span>
+                          )}
+                          {!quality.answerValid && (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-rose-50 px-2 py-0.5 text-rose-700">
+                              <AlertTriangle size={11} /> Check Answer
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Syllabus Path */}
+                        {topicLabels.length > 0 ? (
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+                            <BookOpen size={13} className="shrink-0 text-blue-600" />
+                            <span>{topicLabels[0]}</span>
+                            {topicLabels.length > 1 && (
+                              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600">
+                                +{topicLabels.length - 1} more
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <p className="text-xs font-medium text-rose-600">
+                            Unmapped (no topic assigned)
                           </p>
                         )}
-                        {question.tags && question.tags.length > 0 && (
-                          <div className="mt-1 flex flex-wrap gap-1">
-                            {question.tags.slice(0, 4).map((tag) => (
-                              <span
-                                key={tag}
-                                className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600"
+
+                        {/* Question Stem */}
+                        <p className="text-sm font-semibold leading-relaxed text-slate-900">
+                          {question.question_text}
+                        </p>
+
+                        {/* Compact Options & Correct Answer Preview */}
+                        {question.question_type === "NUMERICAL" ? (
+                          <div className="inline-flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800">
+                            <Check size={13} /> Answer: {numAnswer || "(Missing)"}
+                          </div>
+                        ) : opts.length > 0 ? (
+                          <div className="grid gap-1.5 sm:grid-cols-2">
+                            {opts.map((opt, optIdx) => (
+                              <div
+                                key={opt.id || optIdx}
+                                className={`flex items-start gap-2 rounded-lg border px-2.5 py-1.5 text-xs ${
+                                  opt.is_correct
+                                    ? "border-emerald-300 bg-emerald-50 font-semibold text-emerald-900"
+                                    : "border-slate-200 bg-slate-50/70 text-slate-600"
+                                }`}
                               >
-                                #{tag}
-                              </span>
+                                <span
+                                  className={`mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-bold ${
+                                    opt.is_correct
+                                      ? "bg-emerald-600 text-white"
+                                      : "bg-slate-200 text-slate-700"
+                                  }`}
+                                >
+                                  {LETTERS[optIdx] ?? optIdx + 1}
+                                </span>
+                                <span className="min-w-0 flex-1 break-words">
+                                  {opt.option_text}
+                                </span>
+                                {opt.is_correct && (
+                                  <CheckCircle2
+                                    size={14}
+                                    className="mt-0.5 shrink-0 text-emerald-600"
+                                  />
+                                )}
+                              </div>
                             ))}
                           </div>
-                        )}
-                      </td>
-                      <td className="px-4 py-4 text-xs text-slate-600">
-                        {question.question_type.replaceAll("_", " ")}
-                        <p className="text-slate-400">{question.marks} marks</p>
-                      </td>
-                      <td className="px-4 py-4">{question.difficulty}</td>
-                      <td className="px-4 py-4 text-xs text-slate-600">
-                        <span>{question.source_type?.replaceAll("_", " ")}</span>
-                        <span
-                          className={`mt-1 block w-fit rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                            question.school_id
-                              ? "bg-indigo-50 text-indigo-700"
-                              : "bg-slate-100 text-slate-600"
-                          }`}
-                        >
-                          {question.school_id ? "School" : "Master"}
-                        </span>
-                      </td>
-                      <td className="px-4 py-4">
-                        <span
-                          className={`rounded-full px-3 py-1 text-xs font-semibold ${
-                            statusStyle[question.status] || "bg-slate-100"
-                          }`}
-                        >
-                          {question.status.replaceAll("_", " ")}
-                        </span>
-                      </td>
-                      <td className="px-4 py-4 text-right">
-                        <div className="inline-flex items-center gap-2">
-                          <Link
-                            href={`/admin/question-bank/${question.id}`}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold hover:bg-slate-100"
-                          >
-                            <Eye size={13} />
-                            Open
-                          </Link>
+                        ) : null}
 
-                          {question.status === "DRAFT" && (
+                        {/* Inline Explanation Preview */}
+                        {question.explanation && (
+                          <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                            <span className="font-semibold text-slate-700">
+                              Explanation:{" "}
+                            </span>
+                            <span className="line-clamp-2">
+                              {question.explanation}
+                            </span>
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Right: Review & Quick Actions */}
+                    <div className="flex shrink-0 flex-wrap items-center gap-2 lg:flex-col lg:items-end">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setInspectorId(question.id);
+                          setReviewComment("");
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                      >
+                        <Eye size={14} />
+                        Inspect &amp; Review
+                      </button>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {question.status === "DRAFT" && (
+                          <>
                             <button
                               type="button"
                               disabled={busy}
@@ -684,14 +1089,30 @@ export default function QuestionBankPage() {
                                   "Submitted for review."
                                 )
                               }
-                              className="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-700 hover:bg-amber-100 disabled:opacity-50"
+                              className="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50"
                             >
-                              <Send size={13} />
-                              Submit
+                              <Send size={12} /> Submit
                             </button>
-                          )}
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() =>
+                                void runAction(
+                                  question.id,
+                                  "/cms/questions/bulk-action",
+                                  { ids: [question.id], action: "PUBLISH" },
+                                  "Approved and published live."
+                                )
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+                            >
+                              <CheckCircle2 size={12} /> Publish
+                            </button>
+                          </>
+                        )}
 
-                          {question.status === "PENDING_REVIEW" && (
+                        {question.status === "PENDING_REVIEW" && (
+                          <>
                             <button
                               type="button"
                               disabled={busy}
@@ -705,39 +1126,480 @@ export default function QuestionBankPage() {
                               }
                               className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 disabled:opacity-50"
                             >
-                              <ShieldCheck size={13} />
-                              Approve
+                              <ShieldCheck size={12} /> Approve
                             </button>
-                          )}
-
-                          {question.status === "APPROVED" && (
                             <button
                               type="button"
                               disabled={busy}
                               onClick={() =>
                                 void runAction(
                                   question.id,
-                                  `/cms/questions/${question.id}/publish`,
-                                  undefined,
-                                  "Question published."
+                                  "/cms/questions/bulk-action",
+                                  { ids: [question.id], action: "PUBLISH" },
+                                  "Approved and published live."
                                 )
                               }
                               className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
                             >
-                              <CheckCircle2 size={13} />
-                              Publish
+                              <CheckCircle2 size={12} /> Publish
                             </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                          </>
+                        )}
+
+                        {question.status === "APPROVED" && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              void runAction(
+                                question.id,
+                                `/cms/questions/${question.id}/publish`,
+                                undefined,
+                                "Question published."
+                              )
+                            }
+                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+                          >
+                            <CheckCircle2 size={12} /> Publish Live
+                          </button>
+                        )}
+
+                        <Link
+                          href={`/admin/question-bank/${question.id}`}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                        >
+                          Edit <ExternalLink size={11} />
+                        </Link>
+                      </div>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
           </div>
         )}
       </section>
+
+      {/* Slide-Over Question Review Inspector Drawer */}
+      {inspectedQuestion && (
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-slate-900/40 backdrop-blur-[1px]"
+          onClick={() => setInspectorId(null)}
+        >
+          <aside
+            className="flex h-full w-full max-w-2xl flex-col bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Drawer Header */}
+            <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+              <div className="flex items-center gap-3">
+                <span className="rounded-lg bg-blue-50 px-2.5 py-1 text-xs font-bold text-blue-700">
+                  Question {inspectorIndex + 1} of {questions.length}
+                </span>
+                <span
+                  className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
+                    statusStyle[inspectedQuestion.status] || "bg-slate-100"
+                  }`}
+                >
+                  {inspectedQuestion.status.replaceAll("_", " ")}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={inspectorIndex <= 0}
+                  onClick={() => {
+                    setInspectorId(questions[inspectorIndex - 1].id);
+                    setReviewComment("");
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                >
+                  <ChevronLeft size={14} /> Prev
+                </button>
+                <button
+                  type="button"
+                  disabled={inspectorIndex >= questions.length - 1}
+                  onClick={() => {
+                    setInspectorId(questions[inspectorIndex + 1].id);
+                    setReviewComment("");
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                >
+                  Next <ChevronRight size={14} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInspectorId(null)}
+                  className="ml-2 rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  aria-label="Close inspector"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+
+            {/* Drawer Body */}
+            <div className="flex-1 space-y-5 overflow-y-auto p-6">
+              {(() => {
+                const quality = getQualitySummary(inspectedQuestion);
+                const opts = inspectedQuestion.question_options ?? [];
+                const topicLabels = (inspectedQuestion.question_topics ?? [])
+                  .map((t) => topicLabelMap.get(t.topic_id))
+                  .filter(Boolean) as string[];
+
+                return (
+                  <>
+                    {/* Quality Check Strip */}
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+                      <p className="mb-2 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-600">
+                        <Sparkles size={13} className="text-blue-600" />
+                        Accuracy &amp; Readiness Checks
+                      </p>
+                      <div className="grid gap-2 text-xs sm:grid-cols-2">
+                        <div className="flex items-center gap-2">
+                          {quality.answerValid ? (
+                            <CheckCircle2
+                              size={15}
+                              className="shrink-0 text-emerald-600"
+                            />
+                          ) : (
+                            <AlertTriangle
+                              size={15}
+                              className="shrink-0 text-rose-600"
+                            />
+                          )}
+                          <span
+                            className={
+                              quality.answerValid
+                                ? "text-slate-700"
+                                : "font-semibold text-rose-700"
+                            }
+                          >
+                            {quality.answerNote}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {quality.hasTopics ? (
+                            <CheckCircle2
+                              size={15}
+                              className="shrink-0 text-emerald-600"
+                            />
+                          ) : (
+                            <AlertTriangle
+                              size={15}
+                              className="shrink-0 text-rose-600"
+                            />
+                          )}
+                          <span className="text-slate-700">
+                            {quality.hasTopics
+                              ? `${topicLabels.length || inspectedQuestion.question_topics?.length} syllabus topic(s) linked`
+                              : "No syllabus topic linked"}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {quality.hasExplanation ? (
+                            <CheckCircle2
+                              size={15}
+                              className="shrink-0 text-emerald-600"
+                            />
+                          ) : (
+                            <AlertTriangle
+                              size={15}
+                              className="shrink-0 text-amber-600"
+                            />
+                          )}
+                          <span className="text-slate-700">
+                            {quality.hasExplanation
+                              ? "Explanation provided"
+                              : "No explanation written yet"}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Layers
+                            size={15}
+                            className="shrink-0 text-blue-600"
+                          />
+                          <span className="text-slate-700">
+                            Scoring: +{inspectedQuestion.marks} / -
+                            {inspectedQuestion.negative_marks ?? 0} ·{" "}
+                            {inspectedQuestion.difficulty}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Student-View Preview */}
+                    <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                        <span className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                          Student Preview
+                        </span>
+                        <div className="flex flex-wrap gap-1.5 text-[11px] font-semibold">
+                          <span className="rounded bg-slate-100 px-2 py-0.5 text-slate-700">
+                            {inspectedQuestion.question_type.replaceAll("_", " ")}
+                          </span>
+                          <span
+                            className={`rounded border px-2 py-0.5 ${
+                              difficultyStyle[inspectedQuestion.difficulty] || ""
+                            }`}
+                          >
+                            {inspectedQuestion.difficulty}
+                          </span>
+                          {inspectedQuestion.pyq_year && (
+                            <span className="rounded bg-purple-50 px-2 py-0.5 text-purple-700">
+                              {inspectedQuestion.pyq_exam || "PYQ"}{" "}
+                              {inspectedQuestion.pyq_year}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <p className="whitespace-pre-wrap text-base font-semibold leading-relaxed text-slate-900">
+                        {inspectedQuestion.question_text}
+                      </p>
+
+                      {inspectedQuestion.question_type === "NUMERICAL" ? (
+                        <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4">
+                          <p className="text-xs font-bold uppercase text-emerald-700">
+                            Accepted Numerical Answer
+                          </p>
+                          <p className="mt-1 text-lg font-bold text-emerald-900">
+                            {inspectedQuestion.question_answers?.[0]?.answer_text ||
+                              "(Not set)"}
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="space-y-2.5">
+                          {opts.map((opt, idx) => (
+                            <div
+                              key={opt.id || idx}
+                              className={`flex items-start justify-between gap-3 rounded-xl border p-3.5 text-sm ${
+                                opt.is_correct
+                                  ? "border-emerald-300 bg-emerald-50/90 font-semibold text-emerald-950"
+                                  : "border-slate-200 bg-slate-50/60 text-slate-700"
+                              }`}
+                            >
+                              <div className="flex items-start gap-3">
+                                <span
+                                  className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-xs font-bold ${
+                                    opt.is_correct
+                                      ? "bg-emerald-600 text-white"
+                                      : "bg-slate-200 text-slate-700"
+                                  }`}
+                                >
+                                  {LETTERS[idx] ?? idx + 1}
+                                </span>
+                                <span className="pt-0.5 leading-snug">
+                                  {opt.option_text}
+                                </span>
+                              </div>
+                              {opt.is_correct && (
+                                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-0.5 text-[11px] font-bold text-white">
+                                  <CheckCircle2 size={12} /> Correct
+                                </span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {inspectedQuestion.explanation && (
+                        <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-4">
+                          <p className="text-xs font-bold uppercase text-blue-800">
+                            Explanation
+                          </p>
+                          <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed text-slate-700">
+                            {inspectedQuestion.explanation}
+                          </p>
+                        </div>
+                      )}
+
+                      {inspectedQuestion.hint && (
+                        <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3.5">
+                          <p className="text-xs font-bold uppercase text-amber-800">
+                            Hint
+                          </p>
+                          <p className="mt-1 whitespace-pre-wrap text-sm text-slate-700">
+                            {inspectedQuestion.hint}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Syllabus Links */}
+                    <div className="rounded-xl border border-slate-200 p-4 space-y-2">
+                      <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                        Syllabus Associations ({topicLabels.length})
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {topicLabels.length > 0 ? (
+                          topicLabels.map((lbl, i) => (
+                            <span
+                              key={i}
+                              className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-700"
+                            >
+                              {lbl}
+                            </span>
+                          ))
+                        ) : (
+                          <span className="text-xs text-rose-600">
+                            No syllabus topic mapped.
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </>
+                );
+              })()}
+            </div>
+
+            {/* Drawer Footer: Decision & Actions */}
+            <div className="border-t border-slate-200 bg-slate-50 px-6 py-4 space-y-3">
+              {inspectedQuestion.status !== "PUBLISHED" &&
+                inspectedQuestion.status !== "ARCHIVED" && (
+                  <textarea
+                    rows={2}
+                    value={reviewComment}
+                    onChange={(e) => setReviewComment(e.target.value)}
+                    placeholder="Optional review note (saved to audit history)..."
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-blue-500"
+                  />
+                )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {(inspectedQuestion.status === "DRAFT" ||
+                    inspectedQuestion.status === "PENDING_REVIEW") && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={busyId === inspectedQuestion.id}
+                        onClick={() =>
+                          void runAction(
+                            inspectedQuestion.id,
+                            "/cms/questions/bulk-action",
+                            {
+                              ids: [inspectedQuestion.id],
+                              action: "PUBLISH",
+                              comments: reviewComment.trim() || undefined,
+                            },
+                            "Approved & published live.",
+                            true
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                      >
+                        <CheckCircle2 size={14} /> Approve &amp; Publish Next
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={busyId === inspectedQuestion.id}
+                        onClick={() =>
+                          void runAction(
+                            inspectedQuestion.id,
+                            "/cms/questions/bulk-action",
+                            {
+                              ids: [inspectedQuestion.id],
+                              action: "APPROVE",
+                              comments: reviewComment.trim() || undefined,
+                            },
+                            "Question approved.",
+                            true
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                      >
+                        <ShieldCheck size={14} /> Approve
+                      </button>
+                    </>
+                  )}
+
+                  {inspectedQuestion.status === "APPROVED" && (
+                    <button
+                      type="button"
+                      disabled={busyId === inspectedQuestion.id}
+                      onClick={() =>
+                        void runAction(
+                          inspectedQuestion.id,
+                          `/cms/questions/${inspectedQuestion.id}/publish`,
+                          undefined,
+                          "Question published live.",
+                          true
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                    >
+                      <CheckCircle2 size={14} /> Publish Live &amp; Next
+                    </button>
+                  )}
+
+                  {inspectedQuestion.status === "PENDING_REVIEW" && (
+                    <button
+                      type="button"
+                      disabled={busyId === inspectedQuestion.id}
+                      onClick={() =>
+                        void runAction(
+                          inspectedQuestion.id,
+                          `/cms/questions/${inspectedQuestion.id}/review`,
+                          {
+                            decision: "RETURNED",
+                            comments: reviewComment.trim() || undefined,
+                          },
+                          "Returned to Draft.",
+                          true
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+                    >
+                      <RotateCcw size={13} /> Return
+                    </button>
+                  )}
+
+                  {(inspectedQuestion.status === "DRAFT" ||
+                    inspectedQuestion.status === "PENDING_REVIEW" ||
+                    inspectedQuestion.status === "APPROVED") && (
+                    <button
+                      type="button"
+                      disabled={busyId === inspectedQuestion.id}
+                      onClick={() =>
+                        void runAction(
+                          inspectedQuestion.id,
+                          "/cms/questions/bulk-action",
+                          {
+                            ids: [inspectedQuestion.id],
+                            action: "REJECT",
+                            comments: reviewComment.trim() || undefined,
+                          },
+                          "Question rejected.",
+                          true
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                    >
+                      <XCircle size={13} /> Reject
+                    </button>
+                  )}
+
+                  {inspectedQuestion.status === "PUBLISHED" && (
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
+                      <CheckCircle2 size={15} /> Live across School &amp; Student logins
+                    </span>
+                  )}
+                </div>
+
+                <Link
+                  href={`/admin/question-bank/${inspectedQuestion.id}`}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                >
+                  Open Full Editor <ExternalLink size={13} />
+                </Link>
+              </div>
+            </div>
+          </aside>
+        </div>
+      )}
     </div>
   );
 }

@@ -27,6 +27,10 @@ type PracticeQuestion = {
   questionText: string;
   questionType: string;
   difficulty: string;
+  sourceType?: string | null;
+  pyqYear?: number | null;
+  pyqExam?: string | null;
+  pyqPaper?: string | null;
   marks: number;
   negativeMarks: number;
   hint: string | null;
@@ -392,10 +396,23 @@ export default function PracticeScreen() {
           </View>
         ) : currentQuestion ? (
           <View style={styles.card}>
-            <Text style={styles.eyebrow}>
-              QUESTION {index + 1} OF {questions.length} ·{" "}
-              {currentQuestion.difficulty}
-            </Text>
+            <View style={styles.questionHeaderRow}>
+              <Text style={styles.eyebrow}>
+                QUESTION {index + 1} OF {questions.length} ·{" "}
+                {currentQuestion.difficulty}
+              </Text>
+              {(currentQuestion.pyqYear ||
+                currentQuestion.sourceType === "PREVIOUS_YEAR") && (
+                <View style={styles.pyqBadge}>
+                  <Text style={styles.pyqBadgeText}>
+                    {currentQuestion.pyqExam || "PYQ"}
+                    {currentQuestion.pyqYear
+                      ? ` · ${currentQuestion.pyqYear}`
+                      : ""}
+                  </Text>
+                </View>
+              )}
+            </View>
             <Text style={styles.questionText}>
               {currentQuestion.questionText}
             </Text>
@@ -520,6 +537,25 @@ const styles = StyleSheet.create({
     ...typography.micro,
     color: colors.primary,
     marginBottom: 4,
+  },
+  questionHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: spacing.sm,
+  },
+  pyqBadge: {
+    backgroundColor: colors.primarySoft,
+    borderColor: colors.primary,
+    borderWidth: 1,
+    borderRadius: radii.sm,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  pyqBadgeText: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: colors.primary,
   },
   title: { ...typography.h1, color: colors.textPrimary },
   subtitle: {

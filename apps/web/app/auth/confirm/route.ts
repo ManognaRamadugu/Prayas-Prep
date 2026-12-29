@@ -6,6 +6,15 @@ export async function GET(request: NextRequest) {
   const { searchParams, origin } = new URL(request.url);
 
   const code = searchParams.get("code");
+  const tokenHash = searchParams.get("token_hash");
+  const type = searchParams.get("type") as
+    | "signup"
+    | "invite"
+    | "magiclink"
+    | "recovery"
+    | "email_change"
+    | "email"
+    | null;
   const next = searchParams.get("next") || "/reset-password";
 
   const safeNext =
@@ -13,7 +22,7 @@ export async function GET(request: NextRequest) {
       ? next
       : "/reset-password";
 
-  if (!code) {
+  if (!code && !(tokenHash && type)) {
     return NextResponse.redirect(
       new URL("/login?error=missing_recovery_code", origin)
     );
@@ -22,18 +31,25 @@ export async function GET(request: NextRequest) {
   try {
     const supabase = await createClient();
 
-    // Exchange the PKCE code exactly once, on the server.
-    // The SSR client reads the verifier from the browser's cookies
-    // and writes the authenticated session back to cookies.
-    const { error } =
-      await supabase.auth.exchangeCodeForSession(code);
-
-    if (error) {
-      console.error("Password recovery code exchange failed:", error.message);
-
-      return NextResponse.redirect(
-        new URL("/login?error=invalid_or_expired_reset_link", origin)
-      );
+    if (code) {
+      const { error } = await supabase.auth.exchangeCodeForSession(code);
+      if (error) {
+        console.error("Auth code exchange failed:", error.message);
+        return NextResponse.redirect(
+          new URL("/login?error=invalid_or_expired_link", origin)
+        );
+      }
+    } else if (tokenHash && type) {
+      const { error } = await supabase.auth.verifyOtp({
+        token_hash: tokenHash,
+        type,
+      });
+      if (error) {
+        console.error("Auth OTP verification failed:", error.message);
+        return NextResponse.redirect(
+          new URL("/login?error=invalid_or_expired_link", origin)
+        );
+      }
     }
 
     return NextResponse.redirect(new URL(safeNext, origin));

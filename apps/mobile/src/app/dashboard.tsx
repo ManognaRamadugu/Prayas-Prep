@@ -23,9 +23,11 @@ export default function DashboardScreen() {
   const [studentName, setStudentName] = useState("Student");
   const [preparationPath, setPreparationPath] =
     useState<PreparationPath>("JEE");
+  const [learnerLabel, setLearnerLabel] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [todayStudyMinutes, setTodayStudyMinutes] = useState(0);
+  const [unreadNotifications, setUnreadNotifications] = useState(0);
   const [livePerformance, setLivePerformance] = useState<{
     overallAccuracy: number;
     testsCompleted: number;
@@ -46,15 +48,17 @@ export default function DashboardScreen() {
   useEffect(() => {
     async function loadStudentData() {
       try {
-        const [profileRes, perfRes, syllabusRes, studyMinutes] =
+        const [profileRes, perfRes, syllabusRes, notifRes, studyMinutes] =
           await Promise.all([
             apiFetch<any>("/student/profile").catch(() => null),
             apiFetch<any>("/student/performance").catch(() => null),
             apiFetch<any>("/student/syllabus").catch(() => null),
+            apiFetch<any>("/notifications/mine?limit=1").catch(() => null),
             getTodayStudyMinutes().catch(() => 0),
           ]);
 
         setTodayStudyMinutes(studyMinutes);
+        setUnreadNotifications(Number(notifRes?.unreadCount ?? 0));
 
         if (profileRes?.fullName) {
           setStudentName(profileRes.fullName);
@@ -63,6 +67,13 @@ export default function DashboardScreen() {
           setPreparationPath(
             profileRes.profile.preparation_path as PreparationPath
           );
+        }
+        if (profileRes?.schoolStudent) {
+          setLearnerLabel(
+            `${profileRes.schoolStudent.class_name} (${profileRes.schoolStudent.section})`
+          );
+        } else if (profileRes) {
+          setLearnerLabel("Individual Learner");
         }
 
         if (perfRes?.summary) {
@@ -148,8 +159,12 @@ export default function DashboardScreen() {
       >
         <DashboardHeader
           studentName={data.studentName}
-          examLabel={data.examLabel}
-          unreadNotifications={0}
+          examLabel={
+            learnerLabel ? `${data.examLabel} · ${learnerLabel}` : data.examLabel
+          }
+          unreadNotifications={unreadNotifications}
+          onPressNotifications={() => router.push("/notifications" as any)}
+          onPressProfile={() => router.push("/profile" as any)}
         />
 
         <DailyGoalCard goal={dailyGoal} />

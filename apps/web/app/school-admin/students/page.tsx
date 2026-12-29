@@ -1,4 +1,4 @@
-﻿
+
 "use client";
 
 import { useState } from "react";
@@ -21,6 +21,7 @@ import BulkUploadModal from "./components/BulkUploadModal";
 import EditStudentModal from "./components/EditStudentModal";
 import { useStudents } from "./hooks/useStudents";
 import type { Student, StudentFormData } from "./types/student";
+import { downloadWatermarkedCsv } from "@/lib/export-watermark";
 
 export default function StudentsPage() {
   const {
@@ -198,32 +199,11 @@ export default function StudentsPage() {
       student.status,
     ]);
 
-    const csv = [headings, ...rows]
-      .map((row) =>
-        row
-          .map(
-            (value) =>
-              `"${String(value).replace(/"/g, '""')}"`
-          )
-          .join(",")
-      )
-      .join("\n");
-
-    const blob = new Blob(["\uFEFF", csv], {
-      type: "text/csv;charset=utf-8;",
-    });
-
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-
-    link.href = url;
-    link.download = "prayas-prep-students.csv";
-
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-
-    URL.revokeObjectURL(url);
+    downloadWatermarkedCsv(
+      "prayas-prep-students.csv",
+      [headings, ...rows],
+      "School Student Roster Export"
+    );
   }
 
   const inputClass =

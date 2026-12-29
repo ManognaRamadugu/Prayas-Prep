@@ -13,6 +13,8 @@ import {
   CreditCard,
   Upload,
   AlertCircle,
+  ClipboardList,
+  UserCheck,
 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 
@@ -22,10 +24,14 @@ type Overview = {
     activeSchools: number;
     totalStudents: number;
     activatedStudents: number;
+    b2cStudents?: number;
+    b2cOnboardedStudents?: number;
     totalQuestions: number;
     publishedQuestions: number;
     pendingReviewQuestions: number;
     totalTests: number;
+    platformTests?: number;
+    schoolTests?: number;
     submittedAttempts: number;
     activeExams: number;
   };
@@ -63,6 +69,14 @@ const cards = [
     href: "/admin/question-bank",
     icon: FileQuestion,
     cta: "Open Question Bank",
+  },
+  {
+    title: "Platform Mock Tests",
+    description:
+      "Publish platform mock and chapter tests for individual learners.",
+    href: "/admin/tests",
+    icon: ClipboardList,
+    cta: "Manage Platform Tests",
   },
   {
     title: "Platform Reports",
@@ -175,7 +189,7 @@ export default function SuperAdminDashboard() {
         </div>
       )}
 
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
         <MetricCard
           label="Active Schools"
           value={
@@ -184,13 +198,22 @@ export default function SuperAdminDashboard() {
           icon={Building2}
         />
         <MetricCard
-          label="Students (Activated)"
+          label="School Students"
           value={
             summary
               ? `${summary.activatedStudents} / ${summary.totalStudents}`
               : "—"
           }
           icon={Users}
+        />
+        <MetricCard
+          label="Individual Learners"
+          value={
+            summary
+              ? `${summary.b2cStudents ?? 0} (${summary.b2cOnboardedStudents ?? 0} onboarded)`
+              : "—"
+          }
+          icon={UserCheck}
         />
         <MetricCard
           label="Published Questions"

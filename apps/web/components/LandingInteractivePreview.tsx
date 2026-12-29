@@ -145,6 +145,13 @@ export function HeroGoalExplorer() {
             {active.practiceMode}
           </p>
         </div>
+
+        <Link
+          href={`/demo-test?exam=${active.id}`}
+          className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-[#073568] px-4 py-2.5 text-xs font-bold text-white transition hover:bg-blue-900"
+        >
+          Start {active.id} Demo Test <ArrowRight size={14} />
+        </Link>
       </div>
 
       <div className="mt-4 grid grid-cols-2 gap-3">

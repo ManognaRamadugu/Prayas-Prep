@@ -28,6 +28,10 @@ type ReviewResponse = {
     questionOrder: number;
     questionText: string;
     questionType: string;
+    sourceType?: string | null;
+    pyqYear?: number | null;
+    pyqExam?: string | null;
+    pyqPaper?: string | null;
     explanation: string | null;
     options: Array<{
       id: string;
@@ -107,34 +111,42 @@ export default function AttemptReviewPage() {
                   key={item.attemptQuestionId}
                   className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-3"
                 >
-                  <div className="flex items-center justify-between text-xs font-bold uppercase">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold uppercase">
                     <span className="text-slate-500">
                       Question {item.questionOrder}
                     </span>
-                    <span
-                      className={`inline-flex items-center gap-1 ${
-                        item.isCorrect === true
-                          ? "text-emerald-700"
-                          : item.isCorrect === false
-                            ? "text-red-600"
-                            : "text-slate-500"
-                      }`}
-                    >
-                      {item.isCorrect === true ? (
-                        <>
-                          <CheckCircle2 size={14} /> Correct (+
-                          {item.marksAwarded})
-                        </>
-                      ) : item.isCorrect === false ? (
-                        <>
-                          <XCircle size={14} /> Incorrect ({item.marksAwarded})
-                        </>
-                      ) : (
-                        <>
-                          <MinusCircle size={14} /> Skipped
-                        </>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {(item.pyqYear || item.sourceType === "PREVIOUS_YEAR") && (
+                        <span className="rounded-lg bg-[#061f40] px-2.5 py-0.5 text-[11px] font-bold normal-case text-white">
+                          {item.pyqExam || "PYQ"}
+                          {item.pyqYear ? ` · ${item.pyqYear}` : ""}
+                        </span>
                       )}
-                    </span>
+                      <span
+                        className={`inline-flex items-center gap-1 ${
+                          item.isCorrect === true
+                            ? "text-emerald-700"
+                            : item.isCorrect === false
+                              ? "text-red-600"
+                              : "text-slate-500"
+                        }`}
+                      >
+                        {item.isCorrect === true ? (
+                          <>
+                            <CheckCircle2 size={14} /> Correct (+
+                            {item.marksAwarded})
+                          </>
+                        ) : item.isCorrect === false ? (
+                          <>
+                            <XCircle size={14} /> Incorrect ({item.marksAwarded})
+                          </>
+                        ) : (
+                          <>
+                            <MinusCircle size={14} /> Skipped
+                          </>
+                        )}
+                      </span>
+                    </div>
                   </div>
 
                   <p className="font-semibold text-slate-900">

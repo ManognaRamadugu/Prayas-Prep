@@ -6,10 +6,14 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { SupabaseAdminService } from '../common/supabase-admin.service';
+import { NotificationsService } from '../notifications/notifications.service';
 
 @Injectable()
 export class PlatformService {
-  constructor(private readonly supa: SupabaseAdminService) {}
+  constructor(
+    private readonly supa: SupabaseAdminService,
+    private readonly notifications: NotificationsService,
+  ) {}
 
   private get db() {
     return this.supa.db;
@@ -378,6 +382,17 @@ export class PlatformService {
       throw new InternalServerErrorException('Unable to assign admin to school.');
     }
 
+    this.notifications
+      .notifyUsers({
+        userIds: [targetUserId],
+        roleTarget: 'SCHOOL_ADMIN',
+        category: 'GENERAL',
+        title: 'School Administrator Access Granted',
+        body: 'You have been assigned as a School Administrator on Prayas Prep. Manage students, question banks, and tests from your dashboard.',
+        actionUrl: '/school-admin',
+      })
+      .catch(() => {});
+
     return membership;
   }
 
@@ -485,15 +500,27 @@ export class PlatformService {
   async getPlatformOverview(token: string) {
     await this.requireSuperAdmin(token);
 
-    const [schoolsRes, studentsRes, questionsRes, testsRes, attemptsRes, examsRes] =
-      await Promise.all([
-        this.db.from('schools').select('*'),
-        this.db.from('school_students').select('id, school_id, status, linked_user_id'),
-        this.db.from('questions').select('*'),
-        this.db.from('tests').select('*'),
-        this.db.from('attempts').select('id, status, score'),
-        this.db.from('exams').select('id, name, code, is_active'),
-      ]);
+    const [
+      schoolsRes,
+      studentsRes,
+      questionsRes,
+      testsRes,
+      attemptsRes,
+      examsRes,
+      studentRoleRes,
+      studentProfilesRes,
+    ] = await Promise.all([
+      this.db.from('schools').select('*'),
+      this.db.from('school_students').select('id, school_id, status, linked_user_id'),
+      this.db.from('questions').select('*'),
+      this.db.from('tests').select('*'),
+      this.db.from('attempts').select('id, status, score'),
+      this.db.from('exams').select('id, name, code, is_active'),
+      this.db.from('roles').select('id').eq('name', 'STUDENT').maybeSingle(),
+      this.db
+        .from('student_profiles')
+        .select('user_id, preparation_path, onboarding_completed'),
+    ]);
 
     const firstError =
       schoolsRes.error ||
@@ -524,6 +551,37 @@ export class PlatformService {
     const attempts = attemptsRes.data ?? [];
     const exams = examsRes.data ?? [];
 
+    let studentUserIds: string[] = [];
+    if (studentRoleRes.data?.id) {
+      const { data: studentRoleRows } = await this.db
+        .from('user_roles')
+        .select('user_id')
+        .eq('role_id', studentRoleRes.data.id);
+      studentUserIds = (studentRoleRows ?? []).map((r: any) => r.user_id);
+    }
+
+    const linkedSchoolUserIds = new Set(
+      students.map((s: any) => s.linked_user_id).filter(Boolean),
+    );
+    const b2cUserIds = studentUserIds.filter((uid) => !linkedSchoolUserIds.has(uid));
+    const b2cUserIdSet = new Set(b2cUserIds);
+
+    const b2cProfiles = (studentProfilesRes.data ?? []).filter((p: any) =>
+      b2cUserIdSet.has(p.user_id),
+    );
+    const b2cOnboardedStudents = b2cProfiles.filter(
+      (p: any) => Boolean(p.onboarding_completed),
+    ).length;
+
+    const b2cExamCounts = new Map<string, number>();
+    for (const p of b2cProfiles) {
+      const code = p.preparation_path || 'UNSET';
+      b2cExamCounts.set(code, (b2cExamCounts.get(code) ?? 0) + 1);
+    }
+    const b2cBreakdownByExam = Array.from(b2cExamCounts.entries()).map(
+      ([examCode, count]) => ({ examCode, count }),
+    );
+
     const questionsByStatus: Record<string, number> = {};
     const questionsByDifficulty: Record<string, number> = {};
     for (const q of questions) {
@@ -547,17 +605,24 @@ export class PlatformService {
       };
     });
 
+    const platformTests = tests.filter((t: any) => !t.school_id).length;
+    const schoolTests = tests.filter((t: any) => Boolean(t.school_id)).length;
+
     return {
       summary: {
         totalSchools: schools.length,
         activeSchools: schools.filter((s: any) => s.status === 'ACTIVE').length,
         totalStudents: students.length,
         activatedStudents: students.filter((s: any) => Boolean(s.linked_user_id)).length,
+        b2cStudents: b2cUserIds.length,
+        b2cOnboardedStudents,
         totalQuestions: questions.length,
         masterQuestions: questions.filter((q: any) => !q.school_id).length,
         publishedQuestions: questionsByStatus['PUBLISHED'] ?? 0,
         pendingReviewQuestions: questionsByStatus['PENDING_REVIEW'] ?? 0,
         totalTests: tests.length,
+        platformTests,
+        schoolTests,
         totalAttempts: attempts.length,
         submittedAttempts: attempts.filter((a: any) => a.status === 'SUBMITTED').length,
         activeExams: exams.filter((e: any) => e.is_active).length,
@@ -565,6 +630,7 @@ export class PlatformService {
       questionsByStatus,
       questionsByDifficulty,
       schoolBreakdown,
+      b2cBreakdownByExam,
       exams,
     };
   }
@@ -764,6 +830,639 @@ export class PlatformService {
       );
     }
 
+    this.notifications
+      .notifySchoolAdmins(schoolId, {
+        category: 'SUBSCRIPTION_UPDATE',
+        title: 'School Subscription Updated',
+        body: `Plan updated to ${plan} (${status}) with ${Math.round(maxStudents)} student seats, valid through ${endsAt}.`,
+        actionUrl: '/school-admin/settings',
+      })
+      .catch(() => {});
+
+    return data;
+  }
+
+  // ------------------------------------------------------------------
+  // B2C INDIVIDUAL LEARNERS & PLATFORM TESTS
+  // ------------------------------------------------------------------
+
+  private buildUserMap(users: any[] = []): Map<string, any> {
+    return new Map<string, any>(
+      users.map((u: any) => [u.id, u] as [string, any]),
+    );
+  }
+
+  async listB2cStudents(token: string) {
+    await this.requireSuperAdmin(token);
+
+    const { data: studentRole } = await this.db
+      .from('roles')
+      .select('id')
+      .eq('name', 'STUDENT')
+      .maybeSingle();
+
+    if (!studentRole?.id) return [];
+
+    const [roleRowsRes, schoolStudentsRes, profilesRes, attemptsRes, usersPageRes] =
+      await Promise.all([
+        this.db
+          .from('user_roles')
+          .select('user_id')
+          .eq('role_id', studentRole.id),
+        this.db.from('school_students').select('linked_user_id'),
+        this.db
+          .from('student_profiles')
+          .select(
+            'user_id, preparation_path, grade_id, onboarding_completed, grades(id, name, code)',
+          ),
+        this.db.from('attempts').select('student_id, status'),
+        this.db.auth.admin.listUsers({ page: 1, perPage: 1000 }),
+      ]);
+
+    const linkedSchoolUserIds = new Set(
+      (schoolStudentsRes.data ?? [])
+        .map((r: any) => r.linked_user_id)
+        .filter(Boolean),
+    );
+
+    const b2cIds = (roleRowsRes.data ?? [])
+      .map((r: any) => r.user_id)
+      .filter((uid: string) => !linkedSchoolUserIds.has(uid));
+
+    if (!b2cIds.length) return [];
+
+    const profileMap = new Map<string, any>(
+      (profilesRes.data ?? []).map((p: any) => [p.user_id, p] as [string, any]),
+    );
+    const userMap = this.buildUserMap(usersPageRes.data?.users);
+
+    const attemptMap = new Map<string, { total: number; submitted: number }>();
+    for (const a of attemptsRes.data ?? []) {
+      const cur = attemptMap.get(a.student_id) ?? { total: 0, submitted: 0 };
+      cur.total += 1;
+      if (a.status === 'SUBMITTED') cur.submitted += 1;
+      attemptMap.set(a.student_id, cur);
+    }
+
+    return b2cIds
+      .map((uid) => {
+        const u = userMap.get(uid);
+        const sp = profileMap.get(uid);
+        const gradeObj = Array.isArray(sp?.grades) ? sp.grades[0] : sp?.grades;
+        const att = attemptMap.get(uid) ?? { total: 0, submitted: 0 };
+        return {
+          userId: uid,
+          fullName:
+            u?.user_metadata?.full_name ??
+            u?.email?.split('@')[0] ??
+            'Student',
+          email: u?.email ?? null,
+          preparationPath: sp?.preparation_path ?? null,
+          gradeName: gradeObj?.name ?? null,
+          onboardingCompleted: Boolean(sp?.onboarding_completed),
+          attemptsCount: att.total,
+          submittedAttempts: att.submitted,
+          createdAt: u?.created_at ?? null,
+          lastSignInAt: u?.last_sign_in_at ?? null,
+        };
+      })
+      .sort((a, b) =>
+        String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')),
+      );
+  }
+
+  private async validateMasterTestQuestions(questionIds: string[]) {
+    const uniqueIds = [...new Set(questionIds)].filter(Boolean);
+    if (!uniqueIds.length) {
+      throw new BadRequestException('Select at least one question for the test.');
+    }
+
+    const { data: questions, error } = await this.db
+      .from('questions')
+      .select('id, school_id, marks, status, is_active')
+      .in('id', uniqueIds);
+
+    if (error) {
+      throw new InternalServerErrorException('Unable to verify test questions.');
+    }
+    if (!questions || questions.length !== uniqueIds.length) {
+      throw new BadRequestException('One or more selected questions do not exist.');
+    }
+
+    for (const q of questions) {
+      if (q.school_id !== null || q.status !== 'PUBLISHED' || !q.is_active) {
+        throw new BadRequestException(
+          'Platform tests can only include active, published Master Question Bank items.',
+        );
+      }
+    }
+
+    const totalMarks = questions.reduce(
+      (sum: number, q: any) => sum + Number(q.marks ?? 1),
+      0,
+    );
+    return { uniqueIds, totalMarks };
+  }
+
+  async listPlatformTests(token: string) {
+    await this.requireSuperAdmin(token);
+
+    const { data: tests, error } = await this.db
+      .from('tests')
+      .select(`
+        id,
+        school_id,
+        curriculum_id,
+        name,
+        description,
+        test_type,
+        duration_minutes,
+        total_questions,
+        total_marks,
+        is_active,
+        created_at,
+        curricula(id, name, exams(id, name, code))
+      `)
+      .is('school_id', null)
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      throw new InternalServerErrorException(
+        `Unable to load platform tests: ${error.message}`,
+      );
+    }
+
+    const testIds = (tests ?? []).map((t: any) => t.id);
+    if (!testIds.length) return [];
+
+    const { data: attempts } = await this.db
+      .from('attempts')
+      .select('id, test_id, status')
+      .in('test_id', testIds);
+
+    const attemptMap = new Map<string, { total: number; submitted: number }>();
+    for (const a of attempts ?? []) {
+      const curr = attemptMap.get(a.test_id) ?? { total: 0, submitted: 0 };
+      curr.total += 1;
+      if (a.status === 'SUBMITTED') curr.submitted += 1;
+      attemptMap.set(a.test_id, curr);
+    }
+
+    return (tests ?? []).map((t: any) => ({
+      ...t,
+      attempt_count: attemptMap.get(t.id)?.total ?? 0,
+      submitted_count: attemptMap.get(t.id)?.submitted ?? 0,
+    }));
+  }
+
+  async createPlatformTest(
+    token: string,
+    body: {
+      curriculum_id: string;
+      name: string;
+      description?: string;
+      test_type: 'MOCK' | 'WEEKLY' | 'PRACTICE' | 'CHAPTER_TEST';
+      duration_minutes: number;
+      is_active?: boolean;
+      question_ids: string[];
+    },
+  ) {
+    const auth = await this.requireSuperAdmin(token);
+
+    if (!body.name?.trim() || !body.curriculum_id) {
+      throw new BadRequestException('Test name and curriculum are required.');
+    }
+    const duration = Number(body.duration_minutes ?? 60);
+    if (!Number.isFinite(duration) || duration < 1 || duration > 600) {
+      throw new BadRequestException('Duration must be between 1 and 600 minutes.');
+    }
+
+    const { uniqueIds, totalMarks } = await this.validateMasterTestQuestions(
+      body.question_ids ?? [],
+    );
+
+    const { data: test, error } = await this.db
+      .from('tests')
+      .insert({
+        school_id: null,
+        curriculum_id: body.curriculum_id,
+        name: body.name.trim(),
+        description: body.description?.trim() || null,
+        test_type: body.test_type || 'MOCK',
+        duration_minutes: Math.round(duration),
+        total_questions: uniqueIds.length,
+        total_marks: totalMarks,
+        is_active: body.is_active !== false,
+        created_by: auth.userId,
+      })
+      .select('*')
+      .single();
+
+    if (error || !test) {
+      throw new InternalServerErrorException('Unable to create platform test.');
+    }
+
+    try {
+      const { error: tqError } = await this.db.from('test_questions').insert(
+        uniqueIds.map((qId, idx) => ({
+          test_id: test.id,
+          question_id: qId,
+          question_order: idx + 1,
+        })),
+      );
+      if (tqError) throw tqError;
+      if (test.is_active) {
+        this.notifications
+          .notifyPlatformTestPublished({
+            testId: test.id,
+            testName: test.name,
+            testType: test.test_type,
+            curriculumId: test.curriculum_id,
+          })
+          .catch(() => {});
+      }
+      return test;
+    } catch {
+      await this.db.from('tests').delete().eq('id', test.id);
+      throw new InternalServerErrorException(
+        'Test questions could not be saved.',
+      );
+    }
+  }
+
+  async getPlatformTestDetail(token: string, testId: string) {
+    await this.requireSuperAdmin(token);
+
+    const { data: test, error } = await this.db
+      .from('tests')
+      .select(`
+        *,
+        curricula(id, name, exams(id, name, code))
+      `)
+      .eq('id', testId)
+      .is('school_id', null)
+      .maybeSingle();
+
+    if (error) throw new InternalServerErrorException('Unable to load test.');
+    if (!test) throw new NotFoundException('Platform test not found.');
+
+    const [tqRes, attemptsRes, usersPageRes] = await Promise.all([
+      this.db
+        .from('test_questions')
+        .select(
+          'id, question_order, questions(id, question_text, question_type, difficulty, marks)',
+        )
+        .eq('test_id', testId)
+        .order('question_order'),
+      this.db
+        .from('attempts')
+        .select(`
+          id,
+          student_id,
+          status,
+          started_at,
+          submitted_at,
+          score,
+          results(total_questions, attempted_questions, correct_answers, incorrect_answers, skipped_questions, total_score, percentage)
+        `)
+        .eq('test_id', testId)
+        .order('created_at', { ascending: false }),
+      this.db.auth.admin.listUsers({ page: 1, perPage: 1000 }),
+    ]);
+
+    const userMap = this.buildUserMap(usersPageRes.data?.users);
+
+    const attempts = (attemptsRes.data ?? []).map((a: any) => {
+      const u = userMap.get(a.student_id);
+      const result = Array.isArray(a.results) ? a.results[0] : a.results;
+      return {
+        ...a,
+        student_name:
+          u?.user_metadata?.full_name ??
+          u?.email?.split('@')[0] ??
+          'Student',
+        student_email: u?.email ?? null,
+        result: result ?? null,
+      };
+    });
+
+    return {
+      test,
+      questions: tqRes.data ?? [],
+      attempts,
+    };
+  }
+
+  async updatePlatformTest(
+    token: string,
+    testId: string,
+    body: {
+      name?: string;
+      description?: string;
+      test_type?: 'MOCK' | 'WEEKLY' | 'PRACTICE' | 'CHAPTER_TEST';
+      duration_minutes?: number;
+      is_active?: boolean;
+      question_ids?: string[];
+    },
+  ) {
+    await this.requireSuperAdmin(token);
+
+    const { data: existing } = await this.db
+      .from('tests')
+      .select('id, school_id')
+      .eq('id', testId)
+      .maybeSingle();
+
+    if (!existing) throw new NotFoundException('Platform test not found.');
+    if (existing.school_id !== null) {
+      throw new NotFoundException(
+        'Platform test management only applies to platform-wide tests.',
+      );
+    }
+
+    const update: Record<string, any> = {};
+    if (body.name !== undefined) {
+      if (!body.name.trim()) throw new BadRequestException('Test name cannot be empty.');
+      update.name = body.name.trim();
+    }
+    if (body.description !== undefined) {
+      update.description = body.description.trim() || null;
+    }
+    if (body.test_type !== undefined) update.test_type = body.test_type;
+    if (body.duration_minutes !== undefined) {
+      update.duration_minutes = Math.round(Number(body.duration_minutes));
+    }
+    if (body.is_active !== undefined) update.is_active = body.is_active;
+
+    if (body.question_ids) {
+      const { uniqueIds, totalMarks } = await this.validateMasterTestQuestions(
+        body.question_ids,
+      );
+      update.total_questions = uniqueIds.length;
+      update.total_marks = totalMarks;
+
+      await this.db.from('test_questions').delete().eq('test_id', testId);
+      const { error: tqErr } = await this.db.from('test_questions').insert(
+        uniqueIds.map((qId, idx) => ({
+          test_id: testId,
+          question_id: qId,
+          question_order: idx + 1,
+        })),
+      );
+      if (tqErr) {
+        throw new InternalServerErrorException('Unable to update test questions.');
+      }
+    }
+
+    if (Object.keys(update).length > 0) {
+      const { error } = await this.db
+        .from('tests')
+        .update(update)
+        .eq('id', testId)
+        .is('school_id', null);
+      if (error) {
+        throw new InternalServerErrorException('Unable to update platform test.');
+      }
+    }
+
+    const { data: updatedTest } = await this.db
+      .from('tests')
+      .select('id, name, test_type, curriculum_id, is_active')
+      .eq('id', testId)
+      .is('school_id', null)
+      .maybeSingle();
+
+    if (updatedTest?.is_active) {
+      this.notifications
+        .notifyPlatformTestPublished({
+          testId: updatedTest.id,
+          testName: updatedTest.name,
+          testType: updatedTest.test_type,
+          curriculumId: updatedTest.curriculum_id,
+        })
+        .catch(() => {});
+    }
+
+    return { id: testId, updated: true };
+  }
+
+  async deletePlatformTest(token: string, testId: string) {
+    await this.requireSuperAdmin(token);
+
+    const { data: existing } = await this.db
+      .from('tests')
+      .select('id, school_id')
+      .eq('id', testId)
+      .maybeSingle();
+
+    if (!existing || existing.school_id !== null) {
+      throw new NotFoundException('Platform test not found.');
+    }
+
+    const { error } = await this.db
+      .from('tests')
+      .delete()
+      .eq('id', testId)
+      .is('school_id', null);
+
+    if (error) {
+      throw new InternalServerErrorException('Unable to delete platform test.');
+    }
+
+    return { deleted: true };
+  }
+
+  // ------------------------------------------------------------------
+  // INDIVIDUAL LEARNER SUBSCRIPTIONS, PLANS & FREE DEV EXAMPLE ACCOUNT
+  // ------------------------------------------------------------------
+
+  async listIndividualSubscriptions(token: string) {
+    await this.requireSuperAdmin(token);
+
+    const { data: studentRole } = await this.db
+      .from('roles')
+      .select('id')
+      .eq('name', 'STUDENT')
+      .maybeSingle();
+
+    const [roleRowsRes, schoolStudentsRes, profilesRes, plansRes, usersPageRes] =
+      await Promise.all([
+        studentRole?.id
+          ? this.db
+              .from('user_roles')
+              .select('user_id')
+              .eq('role_id', studentRole.id)
+          : Promise.resolve({ data: [] as any[] }),
+        this.db.from('school_students').select('linked_user_id'),
+        this.db
+          .from('student_profiles')
+          .select(
+            'user_id, preparation_path, demo_tests_used, demo_tests_limit, is_free_dev_account, subscription_status, subscription_plan_code, subscription_starts_at, subscription_ends_at',
+          ),
+        this.db.from('individual_plans').select('*').order('sort_order'),
+        this.db.auth.admin.listUsers({ page: 1, perPage: 1000 }),
+      ]);
+
+    const linkedIds = new Set(
+      (schoolStudentsRes.data ?? [])
+        .map((r: any) => r.linked_user_id)
+        .filter(Boolean),
+    );
+    const individualIds: string[] = (roleRowsRes.data ?? [])
+      .map((r: any) => r.user_id)
+      .filter((uid: string) => !linkedIds.has(uid));
+
+    const userMap = this.buildUserMap(usersPageRes.data?.users);
+    const spMap = new Map<string, any>(
+      (profilesRes.data ?? []).map((p: any) => [p.user_id, p] as [string, any]),
+    );
+
+    const learners = individualIds
+      .map((uid: string) => {
+        const u = userMap.get(uid);
+        const sp = spMap.get(uid);
+        return {
+          userId: uid,
+          fullName:
+            u?.user_metadata?.full_name ??
+            u?.email?.split('@')[0] ??
+            'Student',
+          email: u?.email ?? null,
+          preparationPath: sp?.preparation_path ?? null,
+          demoTestsUsed: Number(sp?.demo_tests_used ?? 0),
+          demoTestsLimit: Number(sp?.demo_tests_limit ?? 3),
+          isFreeDevAccount: Boolean(sp?.is_free_dev_account),
+          subscriptionStatus: sp?.subscription_status ?? 'DEMO_ONLY',
+          planCode: sp?.subscription_plan_code ?? null,
+          subscriptionEndsAt: sp?.subscription_ends_at ?? null,
+          createdAt: u?.created_at ?? null,
+        };
+      })
+      .sort((a, b) =>
+        String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')),
+      );
+
+    return {
+      plans: plansRes.data ?? [],
+      learners,
+    };
+  }
+
+  async updateIndividualSubscription(
+    token: string,
+    userId: string,
+    body: {
+      is_free_dev_account?: boolean;
+      subscription_status?: 'DEMO_ONLY' | 'PENDING_PAYMENT' | 'ACTIVE' | 'EXPIRED';
+      plan_code?: string | null;
+      duration_days?: number;
+      demo_tests_used?: number;
+      demo_tests_limit?: number;
+    },
+  ) {
+    await this.requireSuperAdmin(token);
+
+    const { data: schoolLink } = await this.db
+      .from('school_students')
+      .select('id')
+      .eq('linked_user_id', userId)
+      .limit(1)
+      .maybeSingle();
+
+    if (schoolLink) {
+      throw new BadRequestException(
+        'This student belongs to a school and is managed under school subscriptions.',
+      );
+    }
+
+    const update: Record<string, any> = {};
+    if (body.is_free_dev_account !== undefined) {
+      update.is_free_dev_account = Boolean(body.is_free_dev_account);
+    }
+    if (body.subscription_status !== undefined) {
+      update.subscription_status = body.subscription_status;
+      if (body.subscription_status === 'ACTIVE') {
+        const days = Math.max(1, Number(body.duration_days ?? 365));
+        update.subscription_starts_at = new Date().toISOString();
+        update.subscription_ends_at = new Date(
+          Date.now() + days * 86_400_000,
+        ).toISOString();
+      } else if (body.subscription_status === 'DEMO_ONLY') {
+        update.subscription_starts_at = null;
+        update.subscription_ends_at = null;
+      }
+    }
+    if (body.plan_code !== undefined) {
+      update.subscription_plan_code = body.plan_code;
+    }
+    if (body.demo_tests_used !== undefined) {
+      update.demo_tests_used = Math.max(0, Math.round(body.demo_tests_used));
+    }
+    if (body.demo_tests_limit !== undefined) {
+      update.demo_tests_limit = Math.max(0, Math.round(body.demo_tests_limit));
+    }
+
+    const { data, error } = await this.db
+      .from('student_profiles')
+      .upsert({ user_id: userId, ...update }, { onConflict: 'user_id' })
+      .select('*')
+      .single();
+
+    if (error) {
+      throw new InternalServerErrorException(
+        `Unable to update individual subscription: ${error.message}`,
+      );
+    }
+
+    if (body.is_free_dev_account === true || body.subscription_status === 'ACTIVE') {
+      this.notifications
+        .notifyUsers({
+          userIds: [userId],
+          roleTarget: 'INDIVIDUAL_STUDENT',
+          category: 'SUBSCRIPTION_UPDATE',
+          title: 'Full Platform Access Activated',
+          body: 'Your Prayas Prep plan is active. Unlimited practice, mock tests, and achievement badges are now unlocked!',
+          actionUrl: '/dashboard',
+        })
+        .catch(() => {});
+    }
+
+    return data;
+  }
+
+  async updateIndividualPlan(
+    token: string,
+    id: string,
+    body: {
+      name?: string;
+      description?: string;
+      duration_days?: number;
+      price_inr?: number | null;
+      badge_text?: string | null;
+      is_active?: boolean;
+    },
+  ) {
+    await this.requireSuperAdmin(token);
+
+    const update: Record<string, any> = { updated_at: new Date().toISOString() };
+    if (body.name !== undefined) update.name = body.name.trim();
+    if (body.description !== undefined)
+      update.description = body.description.trim() || null;
+    if (body.duration_days !== undefined) {
+      update.duration_days = Math.max(1, Math.round(Number(body.duration_days)));
+    }
+    if (body.price_inr !== undefined) update.price_inr = body.price_inr;
+    if (body.badge_text !== undefined) update.badge_text = body.badge_text;
+    if (body.is_active !== undefined) update.is_active = Boolean(body.is_active);
+
+    const { data, error } = await this.db
+      .from('individual_plans')
+      .update(update)
+      .eq('id', id)
+      .select('*')
+      .maybeSingle();
+
+    if (error || !data) throw new NotFoundException('Plan not found.');
     return data;
   }
 }

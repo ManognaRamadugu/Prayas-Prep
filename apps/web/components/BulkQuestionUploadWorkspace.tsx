@@ -20,8 +20,10 @@ import {
 import { apiFetch } from "@/lib/api";
 import {
   downloadDocxTemplate,
+  extractNormalizedQuestionFields,
   parseQuestionUploadFile,
 } from "@/lib/document-parser";
+import { writeWatermarkedWorkbook } from "@/lib/export-watermark";
 
 type Item = {
   id: string;
@@ -59,6 +61,9 @@ type QuestionInput = {
     | "IMPORTED"
     | "PREVIOUS_YEAR"
     | "TEACHER_CREATED";
+  pyq_year?: number | null;
+  pyq_exam?: string | null;
+  pyq_paper?: string | null;
   explanation?: string;
   hint?: string;
   marks: number;
@@ -79,27 +84,22 @@ type PreviewRow = {
 };
 
 const templateHeaders = [
-  "exam",
-  "grades",
-  "subject",
-  "chapter",
-  "topic",
-  "question_text",
-  "question_type",
-  "difficulty",
-  "source_type",
-  "option_a",
-  "option_b",
-  "option_c",
-  "option_d",
-  "correct_options",
-  "answer_text",
-  "explanation",
-  "hint",
+  "Grade",
+  "Subject",
+  "Chapter",
+  "Topic",
+  "Exam",
+  "level",
   "marks",
-  "negative_marks",
-  "tags",
-  "is_group_question",
+  "penality",
+  "Question type",
+  "Question",
+  "option1",
+  "option2",
+  "option3",
+  "option4",
+  "Answer",
+  "Explanation",
 ];
 
 function clean(value: unknown) {
@@ -109,128 +109,103 @@ function clean(value: unknown) {
 function downloadExcelTemplate() {
   const example = [
     {
-      exam: "JEE",
-      grades: "Class 11, Class 12",
-      subject: "Physics",
-      chapter: "Laws of Motion",
-      topic: "Newton's Second Law",
-      question_text: "What is the SI unit of force?",
-      question_type: "SINGLE_CHOICE",
-      difficulty: "EASY",
-      source_type: "IMPORTED",
-      option_a: "Newton",
-      option_b: "Joule",
-      option_c: "Watt",
-      option_d: "Pascal",
-      correct_options: "A",
-      answer_text: "",
-      explanation: "Force is measured in Newtons (kg·m/s²).",
-      hint: "Think about F = ma.",
+      Grade: "Class 11, Class 12",
+      Subject: "Physics",
+      Chapter: "Laws of Motion",
+      Topic: "Newton's Second Law",
+      Exam: "JEE",
+      level: "EASY",
       marks: 4,
-      negative_marks: 1,
-      tags: "Physics,Mechanics",
-      is_group_question: "false",
+      penality: 1,
+      "Question type": "SINGLE_CHOICE",
+      Question: "What is the SI unit of force?",
+      option1: "Newton",
+      option2: "Joule",
+      option3: "Watt",
+      option4: "Pascal",
+      Answer: "A",
+      Explanation: "Force is measured in Newtons (kg·m/s²).",
     },
     {
-      exam: "",
-      grades: "",
-      subject: "",
-      chapter: "",
-      topic: "",
-      question_text: "What is the approximate value of pi (2 decimals)?",
-      question_type: "NUMERICAL",
-      difficulty: "MEDIUM",
-      source_type: "IMPORTED",
-      option_a: "",
-      option_b: "",
-      option_c: "",
-      option_d: "",
-      correct_options: "",
-      answer_text: "3.14",
-      explanation: "Pi is approximately 3.14.",
-      hint: "",
+      Grade: "Class 11, Class 12",
+      Subject: "Physics",
+      Chapter: "Units and Measurements",
+      Topic: "Significant Figures",
+      Exam: "JEE",
+      level: "MEDIUM",
       marks: 4,
-      negative_marks: 1,
-      tags: "Mathematics",
-      is_group_question: "false",
+      penality: 1,
+      "Question type": "NUMERICAL",
+      Question: "What is the approximate value of pi (2 decimals)?",
+      option1: "",
+      option2: "",
+      option3: "",
+      option4: "",
+      Answer: "3.14",
+      Explanation: "Pi is approximately 3.14.",
     },
   ];
 
   const worksheet = XLSX.utils.json_to_sheet(example, {
     header: templateHeaders,
   });
-  worksheet["!cols"] = templateHeaders.map(() => ({ wch: 22 }));
+  worksheet["!cols"] = templateHeaders.map((h) => ({
+    wch: h === "Question" || h === "Explanation" ? 36 : 20,
+  }));
 
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, "Questions");
-  XLSX.writeFile(workbook, "Prayas_Prep_Question_Template.xlsx");
+  writeWatermarkedWorkbook(workbook, "Prayas_Prep_Question_Template.xlsx", {
+    documentTitle: "Prayas Prep Question Bank Upload Template",
+    isTemplate: true,
+  });
 }
 
 function downloadWordTemplate() {
   downloadDocxTemplate(
     "Prayas_Prep_Question_Template.docx",
-    "Prayas Prep - Multi-Grade Bulk Question Upload Template",
+    "Prayas Prep - Bulk Question Upload Template",
     [
-      "Instructions: Fill in the table below (you can add multiple grades separated by commas, e.g., Class 11, Class 12), OR paste numbered Q1./Q2. text blocks.",
-      "Supported Question Types: SINGLE_CHOICE, MULTIPLE_CHOICE, NUMERICAL, TRUE_FALSE. Difficulties: EASY, MEDIUM, HARD.",
+      "Instructions: Fill in the 16 columns below (Grade, Subject, Chapter, Topic, Exam, level, marks, penality, Question type, Question, option1..option4, Answer, Explanation). Multiple grades can be comma-separated (e.g. Class 11, Class 12).",
+      "Supported Question type: SINGLE_CHOICE, MULTIPLE_CHOICE, NUMERICAL, TRUE_FALSE. Supported level: EASY, MEDIUM, HARD. For Answer on choice questions, enter A/B/C/D, 1/2/3/4, or exact matching option text.",
     ],
-    [
-      "exam",
-      "grades",
-      "subject",
-      "chapter",
-      "topic",
-      "question_text",
-      "question_type",
-      "difficulty",
-      "option_a",
-      "option_b",
-      "option_c",
-      "option_d",
-      "correct_options",
-      "answer_text",
-      "explanation",
-      "marks",
-      "negative_marks",
-    ],
+    templateHeaders,
     [
       [
-        "JEE",
         "Class 11, Class 12",
         "Physics",
         "Laws of Motion",
         "Newton's Second Law",
-        "What is the SI unit of force?",
-        "SINGLE_CHOICE",
+        "JEE",
         "EASY",
+        "4",
+        "1",
+        "SINGLE_CHOICE",
+        "What is the SI unit of force?",
         "Newton",
         "Joule",
         "Watt",
         "Pascal",
         "A",
-        "",
         "Force is measured in Newtons.",
-        "4",
-        "1",
       ],
       [
-        "",
-        "",
-        "",
-        "",
-        "",
-        "What is the approximate value of pi to 2 decimal places?",
-        "NUMERICAL",
+        "Class 11, Class 12",
+        "Physics",
+        "Units and Measurements",
+        "Significant Figures",
+        "JEE",
         "MEDIUM",
-        "",
+        "4",
+        "1",
+        "NUMERICAL",
+        "What is the approximate value of pi to 2 decimal places?",
         "",
         "",
         "",
         "",
         "3.14",
         "Pi is approximately 3.14.",
-        "4",
-        "1",
       ],
     ]
   );
@@ -239,24 +214,22 @@ function downloadWordTemplate() {
 function downloadJsonTemplate() {
   const sample = [
     {
-      exam: "JEE",
-      grades: "Class 11, Class 12",
-      subject: "Physics",
-      chapter: "Laws of Motion",
-      topic: "Newton's Second Law",
-      question_text: "What is the SI unit of force?",
-      question_type: "SINGLE_CHOICE",
-      difficulty: "EASY",
-      source_type: "IMPORTED",
-      option_a: "Newton",
-      option_b: "Joule",
-      option_c: "Watt",
-      option_d: "Pascal",
-      correct_options: "A",
-      explanation: "Force is measured in Newtons.",
+      Grade: "Class 11, Class 12",
+      Subject: "Physics",
+      Chapter: "Laws of Motion",
+      Topic: "Newton's Second Law",
+      Exam: "JEE",
+      level: "EASY",
       marks: 4,
-      negative_marks: 1,
-      tags: "Physics,Mechanics",
+      penality: 1,
+      "Question type": "SINGLE_CHOICE",
+      Question: "What is the SI unit of force?",
+      option1: "Newton",
+      option2: "Joule",
+      option3: "Watt",
+      option4: "Pascal",
+      Answer: "A",
+      Explanation: "Force is measured in Newtons.",
     },
   ];
   const blob = new Blob([JSON.stringify(sample, null, 2)], {
@@ -337,8 +310,11 @@ function resolveRowTopics(
     .map((t) => t.trim())
     .filter(Boolean);
 
+  const normExam = (e: string) =>
+    e.trim().toLowerCase().replace(/[^a-z0-9]+/g, " ");
+
   const normGrade = (g: string) =>
-    g.trim().toLowerCase().replace(/^(?:class|grade)\s+/i, "");
+    g.trim().toLowerCase().replace(/^(?:class|grade|std)\s+/i, "");
 
   const matchedIds: string[] = [];
   const matchedLabels: string[] = [];
@@ -360,13 +336,17 @@ function resolveRowTopics(
           normGrade(item.grade_name) === normGrade(gradeNeedle);
         const examOk =
           examList.length === 0 ||
-          examList.some(
-            (ex) =>
-              item.exam_name.toLowerCase() === ex ||
-              item.exam_code.toLowerCase() === ex ||
-              item.exam_name.toLowerCase().includes(ex) ||
-              ex.includes(item.exam_code.toLowerCase())
-          );
+          examList.some((ex) => {
+            const nEx = normExam(ex);
+            const nName = normExam(item.exam_name);
+            const nCode = normExam(item.exam_code);
+            return (
+              nName === nEx ||
+              nCode === nEx ||
+              nName.includes(nEx) ||
+              nEx.includes(nCode)
+            );
+          });
         return topicOk && chapterOk && subjectOk && gradeOk && examOk;
       });
 
@@ -432,9 +412,10 @@ function validateRows(
   return rawRows.map((row, index) => {
     const errors: string[] = [];
 
-    const questionText = clean(row.question_text || row.question);
-    const type = clean(row.question_type || row.type || "SINGLE_CHOICE").toUpperCase();
-    const difficulty = clean(row.difficulty || "MEDIUM").toUpperCase();
+    const normalized = extractNormalizedQuestionFields(row);
+    const questionText = normalized.questionText;
+    const type = normalized.questionType;
+    const difficulty = normalized.difficulty;
     const source =
       clean(row.source_type || row.source).toUpperCase() || defaultSourceType;
 
@@ -456,7 +437,7 @@ function validateRows(
       errors.push("Invalid question type.");
     }
     if (!["EASY", "MEDIUM", "HARD"].includes(difficulty)) {
-      errors.push("Invalid difficulty.");
+      errors.push("Invalid level (must be EASY, MEDIUM, or HARD).");
     }
     if (
       !["VERIFIED", "IMPORTED", "PREVIOUS_YEAR", "TEACHER_CREATED"].includes(
@@ -466,54 +447,35 @@ function validateRows(
       errors.push("Invalid source type.");
     }
 
-    const marks = Number(
-      row.marks === "" || row.marks === undefined ? 4 : row.marks
-    );
-    const negativeMarks = Number(
-      row.negative_marks === "" || row.negative_marks === undefined
-        ? 1
-        : row.negative_marks
-    );
+    const marks = normalized.marks;
+    const negativeMarks = normalized.negativeMarks;
 
     if (!Number.isFinite(marks) || marks < 0)
       errors.push("Marks must be a non-negative number.");
     if (!Number.isFinite(negativeMarks) || negativeMarks < 0)
-      errors.push("Negative marks must be a non-negative number.");
+      errors.push("Penality / negative marks must be a non-negative number.");
 
-    const answerText = clean(row.answer_text || row.answer);
-    const correctLabels = clean(row.correct_options || row.correct)
-      .toUpperCase()
-      .split(",")
-      .map((value) => value.trim())
-      .filter(Boolean);
+    const answerText = normalized.answerText;
+    let options = normalized.options;
 
-    const optionLabels = ["A", "B", "C", "D"];
-    let options = Array.isArray(row.options)
-      ? (row.options as { option_text: string; is_correct: boolean }[])
-      : optionLabels
-          .map((label) => ({
-            option_text: clean(row[`option_${label.toLowerCase()}`]),
-            is_correct: correctLabels.includes(label),
-          }))
-          .filter((option) => option.option_text !== "");
+    if (normalized.answerParseError) {
+      errors.push(normalized.answerParseError);
+    }
 
     if (type === "SINGLE_CHOICE" || type === "MULTIPLE_CHOICE") {
       if (options.length < 2) errors.push("At least two options are required.");
       if (options.filter((option) => option.is_correct).length === 0)
-        errors.push("Enter correct option letter(s), e.g. A or A,C.");
+        errors.push("Enter correct Answer (e.g. A, 1, or option text).");
       if (
         type === "SINGLE_CHOICE" &&
         options.filter((option) => option.is_correct).length !== 1
       ) {
         errors.push("Single-choice questions need exactly one correct option.");
       }
-      if (correctLabels.some((label) => !optionLabels.includes(label))) {
-        errors.push("Correct options must use A, B, C or D.");
-      }
     } else if (type === "TRUE_FALSE") {
       const tf = answerText.toUpperCase();
       if (tf !== "TRUE" && tf !== "FALSE") {
-        errors.push('TRUE_FALSE questions require answer_text "True" or "False".');
+        errors.push('TRUE_FALSE questions require Answer "True" or "False".');
       } else {
         options = [
           { option_text: "True", is_correct: tf === "TRUE" },
@@ -521,7 +483,7 @@ function validateRows(
         ];
       }
     } else if (!answerText) {
-      errors.push("Answer text is required for numerical questions.");
+      errors.push("Answer is required for numerical questions.");
     }
 
     const mapped = resolveRowTopics(
@@ -543,12 +505,29 @@ function validateRows(
       clean(row.is_group_question).toLowerCase()
     );
 
+    const pyqYearRaw = clean(row.pyq_year || row.year);
+    const pyqYearNum = pyqYearRaw ? Number(pyqYearRaw) : null;
+    if (
+      pyqYearNum !== null &&
+      (!Number.isInteger(pyqYearNum) || pyqYearNum < 1970 || pyqYearNum > 2100)
+    ) {
+      errors.push("PYQ year must be between 1970 and 2100.");
+    }
+    const pyqExamVal = clean(row.pyq_exam) || null;
+    const pyqPaperVal = clean(row.pyq_paper) || null;
+
     const question: QuestionInput = {
       question_text: questionText,
       question_type: type as QuestionInput["question_type"],
       difficulty: difficulty as QuestionInput["difficulty"],
-      source_type: source as QuestionInput["source_type"],
-      explanation: clean(row.explanation),
+      source_type:
+        pyqYearNum !== null
+          ? "PREVIOUS_YEAR"
+          : (source as QuestionInput["source_type"]),
+      pyq_year: pyqYearNum,
+      pyq_exam: pyqExamVal,
+      pyq_paper: pyqPaperVal,
+      explanation: normalized.explanation,
       hint: clean(row.hint),
       marks: Number.isFinite(marks) ? marks : 4,
       negative_marks: Number.isFinite(negativeMarks) ? negativeMarks : 1,
@@ -1241,16 +1220,21 @@ export default function BulkQuestionUploadWorkspace({
             </h2>
             <p className="mt-1 text-sm text-slate-500">
               Accepts <strong>.xlsx, .xls, .csv, .docx, .doc, .txt, .json</strong>.
-              Use comma-separated grades (e.g.{" "}
+              Columns:{" "}
+              <code className="rounded bg-slate-100 px-1.5 py-0.5 text-xs">
+                Grade, Subject, Chapter, Topic, Exam, level, marks, penality,
+                Question type, Question, option1, option2, option3, option4,
+                Answer, Explanation
+              </code>
+              . Comma-separated grades (e.g.{" "}
               <code className="rounded bg-slate-100 px-1.5 py-0.5 text-xs">
                 Class 11, Class 12
               </code>
-              ) in the <code>grades</code> column to map a question to multiple
-              grades at once.
+              ) map a question to multiple grades at once.
             </p>
           </div>
 
-          {isSchool && (
+          <div className="flex flex-col items-start gap-1.5 sm:items-end">
             <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-700">
               <input
                 type="checkbox"
@@ -1260,7 +1244,12 @@ export default function BulkQuestionUploadWorkspace({
               />
               Publish imported questions immediately
             </label>
-          )}
+            {!isSchool && (
+              <span className="text-[11px] text-slate-500">
+                Unchecked saves as <strong>Draft</strong> for review; checked publishes live across all schools &amp; student logins.
+              </span>
+            )}
+          </div>
         </div>
 
         <div className="flex flex-wrap gap-2.5">

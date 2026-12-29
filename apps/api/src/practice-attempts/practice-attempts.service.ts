@@ -9,12 +9,20 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import { SupabaseAdminService } from '../common/supabase-admin.service';
+import { RewardsService } from '../rewards/rewards.service';
+import { NotificationsService } from '../notifications/notifications.service';
 
 @Injectable()
 export class PracticeAttemptsService {
   private readonly db: SupabaseClient;
 
-  constructor(config: ConfigService) {
+  constructor(
+    config: ConfigService,
+    private readonly supa: SupabaseAdminService,
+    private readonly rewards: RewardsService,
+    private readonly notifications: NotificationsService,
+  ) {
     const url = config.get<string>('SUPABASE_URL');
     const key = config.get<string>('SUPABASE_SECRET_KEY');
 
@@ -98,12 +106,29 @@ export class PracticeAttemptsService {
       autoMix?: boolean;
       difficulty?: string;
       limit?: number;
+      pyqOnly?: boolean;
+      pyqYear?: number;
+      pyqExam?: string;
+      pyqPaper?: string;
     },
   ) {
     const userId = await this.authorize(token);
+    const access = await this.supa.getStudentAccessState(userId);
+    if (!access.hasFullAccess) {
+      throw new ForbiddenException(
+        'SUBSCRIPTION_REQUIRED: An active subscription is required to start practice sessions. Use your free demo tests or subscribe to unlock all features.',
+      );
+    }
 
+    const isPyqMode = Boolean(
+      input?.pyqOnly || input?.pyqYear != null || input?.pyqExam || input?.pyqPaper,
+    );
     const isAutoPractice = Boolean(
-      input?.topicId || input?.chapterId || input?.subjectId || input?.autoMix,
+      input?.topicId ||
+        input?.chapterId ||
+        input?.subjectId ||
+        input?.autoMix ||
+        isPyqMode,
     );
 
     if (!input || (!isAutoPractice && !input.testId)) {
@@ -188,13 +213,12 @@ export class PracticeAttemptsService {
         );
       }
 
-      // 3. Find the active curriculum for this exam.
-      const { data: curriculum, error: curriculumError } = await this.db
+      // 3. Find all active curricula for this exam.
+      const { data: curricula, error: curriculumError } = await this.db
         .from('curricula')
         .select('id, name')
         .eq('exam_id', exam.id)
-        .eq('is_active', true)
-        .maybeSingle();
+        .eq('is_active', true);
 
       if (curriculumError) {
         throw new InternalServerErrorException(
@@ -202,38 +226,52 @@ export class PracticeAttemptsService {
         );
       }
 
-      if (!curriculum) {
+      if (!curricula || curricula.length === 0) {
         throw new ForbiddenException(
           'No active curriculum is available for your preparation path.',
         );
       }
 
-      // 4. Confirm that this curriculum includes the student's grade.
-      const { data: gradeMapping, error: gradeError } = await this.db
-        .from('curriculum_grades')
-        .select('curriculum_id')
-        .eq('curriculum_id', curriculum.id)
-        .eq('grade_id', profile.grade_id)
-        .maybeSingle();
-
-      if (gradeError) {
-        throw new InternalServerErrorException(
-          'Unable to verify your grade.',
-        );
-      }
-
-      if (!gradeMapping) {
-        throw new ForbiddenException(
-          'This curriculum is not available for your grade.',
-        );
-      }
-
-      // 5. Load curriculum subject mappings allowed for this grade.
+      // 4 & 5. In PYQ mode, include all grades of the exam so Year papers and topic divisions across grades work;
+      // in regular grade-locked practice, require grade mapping.
       let csQuery = this.db
         .from('curriculum_subjects')
-        .select('id, subject_id')
-        .eq('curriculum_id', curriculum.id)
-        .or(`grade_id.is.null,grade_id.eq.${profile.grade_id}`);
+        .select('id, subject_id');
+
+      if (isPyqMode) {
+        csQuery = csQuery.in(
+          'curriculum_id',
+          curricula.map((c: any) => c.id),
+        );
+      } else {
+        const { data: gradeMappings, error: gradeError } = await this.db
+          .from('curriculum_grades')
+          .select('curriculum_id')
+          .in(
+            'curriculum_id',
+            curricula.map((c: any) => c.id),
+          )
+          .eq('grade_id', profile.grade_id);
+
+        if (gradeError) {
+          throw new InternalServerErrorException(
+            'Unable to verify your grade.',
+          );
+        }
+
+        if (!gradeMappings || gradeMappings.length === 0) {
+          throw new ForbiddenException(
+            'This curriculum is not available for your grade.',
+          );
+        }
+
+        csQuery = csQuery
+          .in(
+            'curriculum_id',
+            gradeMappings.map((g: any) => g.curriculum_id),
+          )
+          .or(`grade_id.is.null,grade_id.eq.${profile.grade_id}`);
+      }
 
       if (input.subjectId) {
         csQuery = csQuery.eq('subject_id', input.subjectId);
@@ -286,12 +324,51 @@ export class PracticeAttemptsService {
           );
         }
 
-        topic = {
-          id: requestedTopic.id,
-          name: requestedTopic.name,
-          chapterName: chapter.name,
-        };
-        targetTopicIds = [requestedTopic.id];
+        if (isPyqMode) {
+          const { data: allExamChapters } = await this.db
+            .from('chapters')
+            .select('id, name')
+            .in('curriculum_subject_id', validMappingIds)
+            .eq('is_active', true);
+
+          const matchingChIds = (allExamChapters ?? [])
+            .filter(
+              (c: any) =>
+                String(c.name ?? '').trim().toLowerCase() ===
+                String(chapter.name ?? '').trim().toLowerCase(),
+            )
+            .map((c: any) => c.id);
+
+          const { data: matchingTopics } = matchingChIds.length
+            ? await this.db
+                .from('topics')
+                .select('id, name')
+                .in('chapter_id', matchingChIds)
+                .eq('is_active', true)
+            : { data: [] };
+
+          targetTopicIds = (matchingTopics ?? [])
+            .filter(
+              (t: any) =>
+                String(t.name ?? '').trim().toLowerCase() ===
+                String(requestedTopic.name ?? '').trim().toLowerCase(),
+            )
+            .map((t: any) => t.id);
+
+          if (!targetTopicIds.length) targetTopicIds = [requestedTopic.id];
+          topic = {
+            id: requestedTopic.id,
+            name: requestedTopic.name,
+            chapterName: chapter.name,
+          };
+        } else {
+          topic = {
+            id: requestedTopic.id,
+            name: requestedTopic.name,
+            chapterName: chapter.name,
+          };
+          targetTopicIds = [requestedTopic.id];
+        }
       } else if (input.chapterId) {
         const { data: chapter, error: chapterError } = await this.db
           .from('chapters')
@@ -309,13 +386,37 @@ export class PracticeAttemptsService {
           );
         }
 
-        const { data: chapterTopics } = await this.db
-          .from('topics')
-          .select('id')
-          .eq('chapter_id', chapter.id)
-          .eq('is_active', true);
+        if (isPyqMode) {
+          const { data: allExamChapters } = await this.db
+            .from('chapters')
+            .select('id, name')
+            .in('curriculum_subject_id', validMappingIds)
+            .eq('is_active', true);
 
-        targetTopicIds = (chapterTopics ?? []).map((t: any) => t.id);
+          const matchingChIds = (allExamChapters ?? [])
+            .filter(
+              (c: any) =>
+                String(c.name ?? '').trim().toLowerCase() ===
+                String(chapter.name ?? '').trim().toLowerCase(),
+            )
+            .map((c: any) => c.id);
+
+          const { data: chapterTopics } = await this.db
+            .from('topics')
+            .select('id')
+            .in('chapter_id', matchingChIds.length ? matchingChIds : [chapter.id])
+            .eq('is_active', true);
+
+          targetTopicIds = (chapterTopics ?? []).map((t: any) => t.id);
+        } else {
+          const { data: chapterTopics } = await this.db
+            .from('topics')
+            .select('id')
+            .eq('chapter_id', chapter.id)
+            .eq('is_active', true);
+
+          targetTopicIds = (chapterTopics ?? []).map((t: any) => t.id);
+        }
         topic = {
           id: null,
           name: chapter.name,
@@ -339,7 +440,17 @@ export class PracticeAttemptsService {
         }
         topic = {
           id: null,
-          name: input.subjectId ? 'Subject Practice' : `${exam.name} Practice Mix`,
+          name: isPyqMode
+            ? input.pyqPaper?.trim()
+              ? `${input.pyqExam || exam.name} ${input.pyqYear ?? ''} (${input.pyqPaper.trim()})`
+              : input.pyqYear
+                ? `${input.pyqExam || exam.name} ${input.pyqYear} PYQs`
+                : input.subjectId
+                  ? 'Subject PYQs'
+                  : `${exam.name} Previous Year Questions`
+            : input.subjectId
+              ? 'Subject Practice'
+              : `${exam.name} Practice Mix`,
           chapterName: null,
         };
       }
@@ -390,7 +501,21 @@ export class PracticeAttemptsService {
         .in('id', questionIds)
         .eq('is_active', true);
 
-      if (studentRecord?.school_id) {
+      if (isPyqMode) {
+        questionQuery = questionQuery
+          .eq('source_type', 'PREVIOUS_YEAR')
+          .eq('status', 'PUBLISHED')
+          .is('school_id', null);
+        if (input.pyqYear != null) {
+          questionQuery = questionQuery.eq('pyq_year', Number(input.pyqYear));
+        }
+        if (input.pyqExam?.trim()) {
+          questionQuery = questionQuery.eq('pyq_exam', input.pyqExam.trim());
+        }
+        if (input.pyqPaper?.trim()) {
+          questionQuery = questionQuery.eq('pyq_paper', input.pyqPaper.trim());
+        }
+      } else if (studentRecord?.school_id) {
         questionQuery = questionQuery.or(
           `school_id.is.null,school_id.eq.${studentRecord.school_id}`,
         );
@@ -478,6 +603,10 @@ export class PracticeAttemptsService {
         question_text,
         question_type,
         difficulty,
+        source_type,
+        pyq_year,
+        pyq_exam,
+        pyq_paper,
         marks,
         negative_marks,
         hint
@@ -595,6 +724,10 @@ export class PracticeAttemptsService {
           questionText: question.question_text,
           questionType: question.question_type,
           difficulty: question.difficulty,
+          sourceType: question.source_type ?? null,
+          pyqYear: question.pyq_year ?? null,
+          pyqExam: question.pyq_exam ?? null,
+          pyqPaper: question.pyq_paper ?? null,
           marks: question.marks,
           negativeMarks: question.negative_marks,
           hint: question.hint,
@@ -626,7 +759,13 @@ export class PracticeAttemptsService {
     },
   ) {
     const userId = await this.authorize(token);
-    await this.getOwnedAttempt(attemptId, userId);
+    const access = await this.supa.getStudentAccessState(userId);
+    if (!access.hasFullAccess) {
+      throw new ForbiddenException(
+        'SUBSCRIPTION_REQUIRED: An active subscription is required to start practice sessions. Use your free demo tests or subscribe to unlock all features.',
+      );
+    }
+    const attempt = await this.getOwnedAttempt(attemptId, userId);
 
     if (!input?.attemptQuestionId) {
       throw new BadRequestException('Question reference is required.');
@@ -729,7 +868,13 @@ export class PracticeAttemptsService {
 
   async submit(token: string, attemptId: string) {
     const userId = await this.authorize(token);
-    await this.getOwnedAttempt(attemptId, userId);
+    const access = await this.supa.getStudentAccessState(userId);
+    if (!access.hasFullAccess) {
+      throw new ForbiddenException(
+        'SUBSCRIPTION_REQUIRED: An active subscription is required to start practice sessions. Use your free demo tests or subscribe to unlock all features.',
+      );
+    }
+    const attempt = await this.getOwnedAttempt(attemptId, userId);
 
     const { data: attemptQuestions, error: aqError } = await this.db
       .from('attempt_questions')
@@ -818,11 +963,43 @@ export class PracticeAttemptsService {
       throw new InternalServerErrorException('Unable to save your result.');
     }
 
-    return result;
+    // Evaluate B2C achievement badges & auto-rewards strictly after verified submit
+    const rewardOutcome = await this.rewards
+      .evaluateStudentAchievements(userId, attemptId)
+      .catch((err) => {
+        console.error('Achievement evaluation failed:', err);
+        return { evaluated: false, newlyEarnedBadges: [] };
+      });
+
+    if (attempt.test_id) {
+      this.notifications
+        .notifyUsers({
+          userIds: [userId],
+          roleTarget: 'STUDENT',
+          category: 'TEST_RESULT',
+          title: 'Test Result Graded',
+          body: `You scored ${percentage}% (${correct}/${attemptQuestions.length} correct). Open Review & Analysis to inspect your answers.`,
+          actionUrl: `/history/${attemptId}`,
+          metadata: { attemptId, testId: attempt.test_id, percentage },
+          dedupeKeyPrefix: `test-result:${attemptId}`,
+        })
+        .catch(() => {});
+    }
+
+    return {
+      ...result,
+      newlyEarnedBadges: rewardOutcome.newlyEarnedBadges ?? [],
+    };
   }
 
   async getAttempt(token: string, attemptId: string) {
     const userId = await this.authorize(token);
+    const access = await this.supa.getStudentAccessState(userId);
+    if (!access.hasFullAccess) {
+      throw new ForbiddenException(
+        'SUBSCRIPTION_REQUIRED: An active subscription is required to start practice sessions. Use your free demo tests or subscribe to unlock all features.',
+      );
+    }
 
     const { data: attempt, error } = await this.db
       .from('attempts')
@@ -850,6 +1027,12 @@ export class PracticeAttemptsService {
 
   async history(token: string) {
     const userId = await this.authorize(token);
+    const access = await this.supa.getStudentAccessState(userId);
+    if (!access.hasFullAccess) {
+      throw new ForbiddenException(
+        'SUBSCRIPTION_REQUIRED: An active subscription is required to start practice sessions. Use your free demo tests or subscribe to unlock all features.',
+      );
+    }
 
     const { data, error } = await this.db
       .from('attempts')

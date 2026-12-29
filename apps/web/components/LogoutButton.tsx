@@ -16,6 +16,9 @@ export default function LogoutButton({
   async function handleLogout() {
     setSigningOut(true);
     try {
+      await fetch("/api/auth/super-admin-2fa", { method: "DELETE" }).catch(
+        () => {}
+      );
       const supabase = createClient();
       await supabase.auth.signOut();
       router.replace("/login");

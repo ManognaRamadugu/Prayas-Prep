@@ -13,8 +13,34 @@ import {
   Pencil,
   X,
   Building2,
+  UserCheck,
+  RotateCcw,
 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
+
+type IndividualLearnerSub = {
+  userId: string;
+  fullName: string;
+  email: string | null;
+  preparationPath: string | null;
+  demoTestsUsed: number;
+  demoTestsLimit: number;
+  isFreeDevAccount: boolean;
+  subscriptionStatus: "DEMO_ONLY" | "PENDING_PAYMENT" | "ACTIVE" | "EXPIRED";
+  planCode: string | null;
+  subscriptionEndsAt: string | null;
+};
+
+type IndividualPlan = {
+  id: string;
+  code: string;
+  name: string;
+  description: string | null;
+  duration_days: number;
+  price_inr: number | null;
+  badge_text: string | null;
+  is_active: boolean;
+};
 
 type SubscriptionItem = {
   school: {
@@ -73,7 +99,13 @@ const planDefaults: Record<string, { seats: number; annualInr: number }> = {
 };
 
 export default function AdminSubscriptionsPage() {
+  const [activeTab, setActiveTab] = useState<"SCHOOLS" | "INDIVIDUALS">(
+    "SCHOOLS"
+  );
   const [data, setData] = useState<SubscriptionsResponse | null>(null);
+  const [indLearners, setIndLearners] = useState<IndividualLearnerSub[]>([]);
+  const [indPlans, setIndPlans] = useState<IndividualPlan[]>([]);
+  const [indSearch, setIndSearch] = useState("");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [loading, setLoading] = useState(true);
@@ -97,12 +129,51 @@ export default function AdminSubscriptionsPage() {
     setLoading(true);
     setError("");
     try {
-      const res = await apiFetch<SubscriptionsResponse>("/platform/subscriptions");
+      const [res, indRes] = await Promise.all([
+        apiFetch<SubscriptionsResponse>("/platform/subscriptions"),
+        apiFetch<{ plans: IndividualPlan[]; learners: IndividualLearnerSub[] }>(
+          "/platform/individual-subscriptions"
+        ).catch(() => ({ plans: [], learners: [] })),
+      ]);
       setData(res);
+      setIndLearners(Array.isArray(indRes.learners) ? indRes.learners : []);
+      setIndPlans(Array.isArray(indRes.plans) ? indRes.plans : []);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to load subscriptions.");
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function updateLearnerAccess(
+    userId: string,
+    payload: Record<string, any>,
+    successMsg: string
+  ) {
+    setError("");
+    setMessage("");
+    try {
+      await apiFetch(`/platform/individual-subscriptions/${userId}`, {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      });
+      setMessage(successMsg);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to update account.");
+    }
+  }
+
+  async function togglePlanActive(plan: IndividualPlan) {
+    setError("");
+    try {
+      await apiFetch(`/platform/plans/${plan.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ is_active: !plan.is_active }),
+      });
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to update plan.");
     }
   }
 
@@ -235,23 +306,25 @@ export default function AdminSubscriptionsPage() {
             SUPER ADMIN / BILLING &amp; LICENSING
           </p>
           <h1 className="mt-1 text-3xl font-bold text-slate-900">
-            School Subscriptions
+            Subscriptions &amp; Access Plans
           </h1>
           <p className="mt-1 text-sm text-slate-500">
-            Manage subscription plans, student seat quotas, renewals, and
-            validity windows for onboarded schools.
+            Manage school licensing, individual learner subscriptions, demo
+            quotas, and free development accounts.
           </p>
         </div>
 
         <div className="flex gap-2">
-          <button
-            type="button"
-            onClick={exportCsv}
-            disabled={!filteredItems.length}
-            className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold hover:bg-slate-100 disabled:opacity-50"
-          >
-            <Download size={16} /> Export CSV
-          </button>
+          {activeTab === "SCHOOLS" && (
+            <button
+              type="button"
+              onClick={exportCsv}
+              disabled={!filteredItems.length}
+              className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold hover:bg-slate-100 disabled:opacity-50"
+            >
+              <Download size={16} /> Export CSV
+            </button>
+          )}
           <button
             type="button"
             onClick={() => void load()}
@@ -260,6 +333,33 @@ export default function AdminSubscriptionsPage() {
             <RefreshCw size={16} /> Refresh
           </button>
         </div>
+      </div>
+
+      {/* Tabs */}
+      <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
+        <button
+          type="button"
+          onClick={() => setActiveTab("SCHOOLS")}
+          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition ${
+            activeTab === "SCHOOLS"
+              ? "bg-[#101d40] text-white"
+              : "border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+          }`}
+        >
+          <Building2 size={16} /> School Subscriptions
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab("INDIVIDUALS")}
+          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition ${
+            activeTab === "INDIVIDUALS"
+              ? "bg-[#101d40] text-white"
+              : "border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+          }`}
+        >
+          <UserCheck size={16} /> Individual Learners &amp; Plans (
+          {indLearners.length})
+        </button>
       </div>
 
       {error && (
@@ -273,6 +373,8 @@ export default function AdminSubscriptionsPage() {
         </div>
       )}
 
+      {activeTab === "SCHOOLS" && (
+        <>
       {data && (
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
           <StatCard
@@ -646,6 +748,212 @@ export default function AdminSubscriptionsPage() {
               </div>
             </form>
           </div>
+        </div>
+      )}
+        </>
+      )}
+
+      {activeTab === "INDIVIDUALS" && (
+        <div className="space-y-6">
+          {/* Individual Plans */}
+          <section className="grid gap-4 md:grid-cols-3">
+            {indPlans.map((plan) => (
+              <div
+                key={plan.id}
+                className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
+              >
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono text-xs font-bold text-blue-700">
+                      {plan.code}
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                        plan.is_active
+                          ? "bg-emerald-50 text-emerald-700"
+                          : "bg-slate-100 text-slate-500"
+                      }`}
+                    >
+                      {plan.is_active ? "Active" : "Inactive"}
+                    </span>
+                  </div>
+                  <h3 className="mt-2 text-lg font-bold text-slate-900">
+                    {plan.name}
+                  </h3>
+                  <p className="mt-1 text-xs text-slate-500">
+                    {plan.duration_days} days
+                    {plan.price_inr !== null && Number(plan.price_inr) > 0
+                      ? ` · ₹${Number(plan.price_inr).toLocaleString("en-IN")}`
+                      : " · Price TBD"}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void togglePlanActive(plan)}
+                  className="mt-4 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold hover:bg-slate-50"
+                >
+                  {plan.is_active ? "Deactivate Plan" : "Activate Plan"}
+                </button>
+              </div>
+            ))}
+          </section>
+
+          {/* Individual Learners Access & Free Dev Toggle */}
+          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-bold text-slate-900">
+                  Individual Learners &amp; Free Developer Account
+                </h2>
+                <p className="text-xs text-slate-500">
+                  All individual learners get 3 demo tests (15 questions each)
+                  before subscription. Toggle &ldquo;Free Dev&rdquo; to keep a
+                  development student account permanently unlocked.
+                </p>
+              </div>
+              <input
+                value={indSearch}
+                onChange={(e) => setIndSearch(e.target.value)}
+                placeholder="Search name or email..."
+                className="w-64 rounded-xl border border-slate-200 px-3.5 py-2 text-sm"
+              />
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[820px] text-left text-sm">
+                <thead className="bg-slate-50 text-xs uppercase text-slate-500">
+                  <tr>
+                    <th className="px-4 py-3">Learner</th>
+                    <th className="px-4 py-3">Exam</th>
+                    <th className="px-4 py-3">Demo Tests</th>
+                    <th className="px-4 py-3">Access Status</th>
+                    <th className="px-4 py-3 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {indLearners
+                    .filter((l) => {
+                      const q = indSearch.trim().toLowerCase();
+                      return (
+                        !q ||
+                        l.fullName.toLowerCase().includes(q) ||
+                        (l.email ?? "").toLowerCase().includes(q)
+                      );
+                    })
+                    .map((l) => (
+                      <tr key={l.userId} className="hover:bg-slate-50">
+                        <td className="px-4 py-3.5">
+                          <p className="font-semibold text-slate-900">
+                            {l.fullName}
+                          </p>
+                          <p className="text-xs text-slate-500">
+                            {l.email ?? "—"}
+                          </p>
+                        </td>
+                        <td className="px-4 py-3.5 font-semibold text-blue-700">
+                          {l.preparationPath ?? "—"}
+                        </td>
+                        <td className="px-4 py-3.5 text-xs">
+                          {l.demoTestsUsed} / {l.demoTestsLimit} used
+                        </td>
+                        <td className="px-4 py-3.5">
+                          {l.isFreeDevAccount ? (
+                            <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-bold text-emerald-800">
+                              Free Dev Account
+                            </span>
+                          ) : (
+                            <span
+                              className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
+                                l.subscriptionStatus === "ACTIVE"
+                                  ? "bg-blue-50 text-blue-700"
+                                  : l.subscriptionStatus === "PENDING_PAYMENT"
+                                  ? "bg-amber-50 text-amber-800"
+                                  : "bg-slate-100 text-slate-700"
+                              }`}
+                            >
+                              {l.subscriptionStatus}
+                              {l.planCode ? ` (${l.planCode})` : ""}
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3.5 text-right">
+                          <div className="inline-flex flex-wrap justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void updateLearnerAccess(
+                                  l.userId,
+                                  { is_free_dev_account: !l.isFreeDevAccount },
+                                  `${l.fullName} ${
+                                    l.isFreeDevAccount
+                                      ? "switched back to subscription-based"
+                                      : "enabled as Free Dev Student"
+                                  }.`
+                                )
+                              }
+                              className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold hover:bg-slate-100"
+                            >
+                              {l.isFreeDevAccount
+                                ? "Disable Free Dev"
+                                : "Make Free Dev"}
+                            </button>
+
+                            {l.subscriptionStatus !== "ACTIVE" ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void updateLearnerAccess(
+                                    l.userId,
+                                    {
+                                      subscription_status: "ACTIVE",
+                                      plan_code: l.planCode || "INDIVIDUAL_ANNUAL",
+                                      duration_days: 365,
+                                    },
+                                    `Activated subscription for ${l.fullName}.`
+                                  )
+                                }
+                                className="rounded-lg bg-[#101d40] px-2.5 py-1 text-xs font-semibold text-white hover:bg-blue-900"
+                              >
+                                Activate (365d)
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void updateLearnerAccess(
+                                    l.userId,
+                                    { subscription_status: "DEMO_ONLY" },
+                                    `Moved ${l.fullName} back to Demo mode.`
+                                  )
+                                }
+                                className="rounded-lg border border-red-200 px-2.5 py-1 text-xs font-semibold text-red-700 hover:bg-red-50"
+                              >
+                                Revoke Sub
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void updateLearnerAccess(
+                                  l.userId,
+                                  { demo_tests_used: 0 },
+                                  `Reset demo count for ${l.fullName}.`
+                                )
+                              }
+                              title="Reset Demo Count"
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold hover:bg-slate-100"
+                            >
+                              <RotateCcw size={12} /> Reset Demos
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
         </div>
       )}
     </div>
